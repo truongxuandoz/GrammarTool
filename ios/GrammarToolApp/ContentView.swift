@@ -2,6 +2,10 @@ import SwiftUI
 
 private let brandGreen = Color(red: 0.086, green: 0.639, blue: 0.290)
 
+private func dismissKeyboard() {
+    UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+}
+
 struct ContentView: View {
     var body: some View {
         TabView {
@@ -213,11 +217,20 @@ struct HomeStudioView: View {
                 }
                 .padding(16)
             }
+            .scrollDismissesKeyboard(.interactively)
+            .onTapGesture { dismissKeyboard() }
             .navigationTitle("GrammarTool")
+            .toolbar {
+                ToolbarItemGroup(placement: .keyboard) {
+                    Spacer()
+                    Button("Xong") { dismissKeyboard() }
+                }
+            }
         }
     }
 
     private func runCheck() {
+        dismissKeyboard()
         isChecking = true
         statusMsg = ""
         let text = draft
@@ -394,11 +407,20 @@ struct SynonymsBandView: View {
                 }
                 .padding(16)
             }
+            .scrollDismissesKeyboard(.interactively)
+            .onTapGesture { dismissKeyboard() }
             .navigationTitle("Từ đồng nghĩa")
+            .toolbar {
+                ToolbarItemGroup(placement: .keyboard) {
+                    Spacer()
+                    Button("Xong") { dismissKeyboard() }
+                }
+            }
         }
     }
 
     private func analyze() {
+        dismissKeyboard()
         let w = word.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !w.isEmpty else { return }
         isLoading = true
@@ -471,11 +493,19 @@ struct KeyboardSettingsView: View {
     @State private var autoCap = SettingsStore.shared.autoCapEnabled
     @State private var doubleSpace = SettingsStore.shared.doubleSpacePeriod
     @State private var autoCheck = SettingsStore.shared.autoCheckEnabled
+    @State private var shortcutsEnabled = SettingsStore.shared.shortcutsEnabled
     @State private var defaultLang = SettingsStore.shared.defaultInputLang
     @State private var kbSize = SettingsStore.shared.keyboardSize
+    @State private var shortcuts = SettingsStore.shared.textShortcuts
+    @State private var newShortcutKey = ""
+    @State private var newShortcutVal = ""
     @State private var ignoredWords = SettingsStore.shared.ignoredWords
     @State private var newWord = ""
     @State private var testText = ""
+
+    private var sortedShortcuts: [(key: String, value: String)] {
+        shortcuts.sorted { $0.key < $1.key }.map { (key: $0.key, value: $0.value) }
+    }
 
     var body: some View {
         NavigationStack {
@@ -503,6 +533,8 @@ struct KeyboardSettingsView: View {
                         .onChange(of: doubleSpace) { SettingsStore.shared.doubleSpacePeriod = $0 }
                     Toggle("Tự động kiểm tra sau khi ngừng gõ", isOn: $autoCheck)
                         .onChange(of: autoCheck) { SettingsStore.shared.autoCheckEnabled = $0 }
+                    Toggle("Tự động mở rộng từ viết tắt", isOn: $shortcutsEnabled)
+                        .onChange(of: shortcutsEnabled) { SettingsStore.shared.shortcutsEnabled = $0 }
                 }
 
                 Section("Ngôn ngữ & Kích thước") {
@@ -519,6 +551,47 @@ struct KeyboardSettingsView: View {
                     }
                     .pickerStyle(.segmented)
                     .onChange(of: kbSize) { SettingsStore.shared.keyboardSize = $0 }
+                }
+
+                Section("Từ viết tắt (Gõ tắt)") {
+                    HStack(spacing: 8) {
+                        TextField("Viết tắt (vd: ko)", text: $newShortcutKey)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                            .frame(maxWidth: 110)
+                        Text("→").foregroundStyle(.secondary)
+                        TextField("Nội dung đầy đủ", text: $newShortcutVal)
+                        Button("Thêm") {
+                            SettingsStore.shared.addShortcut(key: newShortcutKey, value: newShortcutVal)
+                            shortcuts = SettingsStore.shared.textShortcuts
+                            newShortcutKey = ""
+                            newShortcutVal = ""
+                            dismissKeyboard()
+                        }
+                        .disabled(
+                            newShortcutKey.trimmingCharacters(in: .whitespaces).isEmpty
+                            || newShortcutVal.trimmingCharacters(in: .whitespaces).isEmpty
+                        )
+                    }
+
+                    ForEach(sortedShortcuts, id: \.key) { item in
+                        HStack {
+                            Text(item.key)
+                                .font(.subheadline.monospaced().weight(.semibold))
+                                .foregroundStyle(brandGreen)
+                            Text("→")
+                                .foregroundStyle(.secondary)
+                            Text(item.value)
+                                .font(.subheadline)
+                        }
+                    }
+                    .onDelete { idxSet in
+                        let current = sortedShortcuts
+                        for i in idxSet {
+                            SettingsStore.shared.removeShortcut(key: current[i].key)
+                        }
+                        shortcuts = SettingsStore.shared.textShortcuts
+                    }
                 }
 
                 Section("Từ điển cá nhân (Bỏ qua lỗi)") {
@@ -549,7 +622,15 @@ struct KeyboardSettingsView: View {
                         .lineLimit(2...5)
                 }
             }
+            .scrollDismissesKeyboard(.interactively)
+            .onTapGesture { dismissKeyboard() }
             .navigationTitle("Cài đặt bàn phím")
+            .toolbar {
+                ToolbarItemGroup(placement: .keyboard) {
+                    Spacer()
+                    Button("Xong") { dismissKeyboard() }
+                }
+            }
         }
     }
 }
@@ -584,6 +665,7 @@ struct AiSettingsView: View {
                     }
 
                     Button {
+                        dismissKeyboard()
                         SettingsStore.shared.baseUrl = baseUrl
                         SettingsStore.shared.model = model
                         SettingsStore.shared.apiKey = apiKey
@@ -627,7 +709,15 @@ struct AiSettingsView: View {
                     }
                 }
             }
+            .scrollDismissesKeyboard(.interactively)
+            .onTapGesture { dismissKeyboard() }
             .navigationTitle("Cài đặt")
+            .toolbar {
+                ToolbarItemGroup(placement: .keyboard) {
+                    Spacer()
+                    Button("Xong") { dismissKeyboard() }
+                }
+            }
         }
     }
 

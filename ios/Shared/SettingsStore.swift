@@ -16,6 +16,8 @@ public final class SettingsStore {
         static let doubleSpacePeriod = "kb_double_space_period"
         static let defaultInputLang = "kb_default_input_lang"
         static let keyboardSize = "kb_size_preset"
+        static let shortcutsEnabled = "kb_shortcuts_enabled"
+        static let textShortcuts = "kb_text_shortcuts"
         static let ignoredWords = "kb_ignored_words"
         static let fixesCount = "stats_fixes_count"
     }
@@ -111,6 +113,65 @@ public final class SettingsStore {
     public var keyboardSize: String {
         get { defaults.string(forKey: Keys.keyboardSize) ?? "standard" }
         set { defaults.set(newValue, forKey: Keys.keyboardSize) }
+    }
+
+    public var shortcutsEnabled: Bool {
+        get { defaults.object(forKey: Keys.shortcutsEnabled) == nil ? true : defaults.bool(forKey: Keys.shortcutsEnabled) }
+        set { defaults.set(newValue, forKey: Keys.shortcutsEnabled) }
+    }
+
+    public static let defaultShortcuts: [String: String] = [
+        "ko": "không",
+        "dc": "được",
+        "đc": "được",
+        "mn": "mọi người",
+        "ntn": "như thế nào",
+        "bt": "bình thường",
+        "sp": "sản phẩm",
+        "omw": "On my way!",
+        "ty": "Thank you!"
+    ]
+
+    public var textShortcuts: [String: String] {
+        get {
+            if let dict = defaults.dictionary(forKey: Keys.textShortcuts) as? [String: String] {
+                return dict
+            }
+            return Self.defaultShortcuts
+        }
+        set {
+            defaults.set(newValue, forKey: Keys.textShortcuts)
+        }
+    }
+
+    public func addShortcut(key: String, value: String) {
+        let k = key.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let v = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !k.isEmpty, !v.isEmpty else { return }
+        var map = textShortcuts
+        map[k] = v
+        textShortcuts = map
+        syncNow()
+    }
+
+    public func removeShortcut(key: String) {
+        var map = textShortcuts
+        map.removeValue(forKey: key.lowercased())
+        textShortcuts = map
+        syncNow()
+    }
+
+    public func expandShortcut(_ word: String) -> String? {
+        guard shortcutsEnabled, !word.isEmpty else { return nil }
+        let lower = word.lowercased()
+        guard let target = textShortcuts[lower] else { return nil }
+        if word.count > 1 && word == word.uppercased() {
+            return target.uppercased()
+        }
+        if let first = word.first, first.isUppercase, let tFirst = target.first {
+            return String(tFirst).uppercased() + target.dropFirst()
+        }
+        return target
     }
 
     public var ignoredWords: [String] {

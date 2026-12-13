@@ -34,6 +34,8 @@ final class KeyboardViewController: UIInputViewController {
     private var isProgrammaticEdit = false
     private var appliedKeyboardSize = ""
     private var appliedDefaultLang = ""
+    private var composingWord = ""
+    private var lastKeyInputTime: TimeInterval = 0
 
     private var offlineDebounceItem: DispatchWorkItem?
     private var aiDebounceItem: DispatchWorkItem?
@@ -132,10 +134,22 @@ final class KeyboardViewController: UIInputViewController {
     override func textDidChange(_ textInput: UITextInput?) {
         super.textDidChange(textInput)
         if isProgrammaticEdit { return }
+        // Ignore async echoes of our own recent keystrokes to keep Vietnamese Telex 0ms smooth
+        let now = Date().timeIntervalSince1970
+        if now - lastKeyInputTime < 0.25 { return }
+        composingWord = ""
         updateAutoShift()
         if inputLang == .english {
             scheduleOfflineCheck()
             scheduleAiCheck()
+        }
+    }
+
+    override func selectionDidChange(_ textInput: UITextInput?) {
+        super.selectionDidChange(textInput)
+        let now = Date().timeIntervalSince1970
+        if now - lastKeyInputTime >= 0.25 {
+            composingWord = ""
         }
     }
 
@@ -331,6 +345,17 @@ final class KeyboardViewController: UIInputViewController {
             style: store.autoCheckEnabled ? .primary : .subtle
         ) { [weak self] in
             store.autoCheckEnabled.toggle()
+            store.syncNow()
+            self?.triggerHaptic()
+            self?.renderQuickSettingsToolbar()
+        })
+
+        toolbarStack.addArrangedSubview(makeToolbarPill(
+            title: "Tắt",
+            symbol: nil,
+            style: store.shortcutsEnabled ? .primary : .subtle
+        ) { [weak self] in
+            store.shortcutsEnabled.toggle()
             store.syncNow()
             self?.triggerHaptic()
             self?.renderQuickSettingsToolbar()
@@ -951,65 +976,163 @@ final class KeyboardViewController: UIInputViewController {
         return btn
     }
 
-    // MARK: - Input Handling
+    // MARK: - Input Handling (Zero-IPC Local Composing Buffer)
+
+    private func tryExpandComposingShortcut() -> Bool {
+        guard !composingWord.isEmpty,
+              let expanded = SettingsStore.shared.expandShortcut(composingWord) else {
+            return false
+        }
+        let deleteCount = composingWord.count
+        composingWord = ""
+        lastKeyInputTime = Date().timeIntervalSince1970
+        isProgrammaticEdit = true
+        for _ in 0..<deleteCount {
+            textDocumentProxy.deleteBackward()
+        }
+        textDocumentProxy.insertText(expanded)
+        isProgrammaticEdit = false
+        return true
+    }
 
     private func handleCharacterInput(_ key: String, isLetter: Bool) {
         triggerHaptic()
+        lastKeyInputTime = Date().timeIntervalSince1970
 
         if inputLang == .vietnamese && isLetter {
-            let word = currentWordBeforeCursor()
-            if let result = VietnameseTelex.process(word: word, key: key) {
+            // Seed once from proxy ONLY if buffer is empty (e.g. cursor moved after an existing word)
+            if composingWord.isEmpty {
+                let lower = key.lowercased()
+                if "sfrxjwaeođd".contains(lower) {
+                    composingWord = currentWordBeforeCursor()
+                }
+            }
+
+            if let result = VietnameseTelex.process(word: composingWord, key: key) {
+                if result.deleteCount <= composingWord.count {
+                    composingWord.removeLast(result.deleteCount)
+                } else {
+                    composingWord = ""
+                }
+                composingWord.append(result.replacement)
+
                 isProgrammaticEdit = true
                 for _ in 0..<result.deleteCount {
                     textDocumentProxy.deleteBackward()
                 }
                 textDocumentProxy.insertText(result.replacement)
                 isProgrammaticEdit = false
+
                 if isShifted && !isCapsLocked {
                     isShifted = false
                     updateShiftVisuals()
                 }
                 return
             }
+
+            composingWord.append(key)
+            isProgrammaticEdit = true
+            textDocumentProxy.insertText(key)
+            isProgrammaticEdit = false
+
+            if isShifted && !isCapsLocked {
+                isShifted = false
+                updateShiftVisuals()
+            }
+            return
         }
 
+        if isLetter {
+            composingWord.append(key)
+        } else {
+            if ".,!?;:".contains(key) {
+                _ = tryExpandComposingShortcut()
+            } else {
+                composingWord = ""
+            }
+        }
+
+        isProgrammaticEdit = true
         textDocumentProxy.insertText(key)
+        isProgrammaticEdit = false
+
         if isShifted && !isCapsLocked && isLetter {
             isShifted = false
             updateShiftVisuals()
         }
         if key == "." || key == "!" || key == "?" {
-            runInstantOfflineCheck()
-            scheduleAiCheck()
+            if !isCapsLocked && SettingsStore.shared.autoCapEnabled {
+                isShifted = true
+                updateShiftVisuals()
+            }
+            if inputLang == .english {
+                runInstantOfflineCheck()
+                scheduleAiCheck()
+            }
         }
     }
 
     private func handleSpace() {
         triggerHaptic()
         let now = Date().timeIntervalSince1970
-        let before = textDocumentProxy.documentContextBeforeInput ?? ""
+        lastKeyInputTime = now
 
-        if SettingsStore.shared.doubleSpacePeriod,
-           now - lastSpaceTapTime < 0.32,
-           before.hasSuffix(" "),
-           let prevChar = before.dropLast().last,
-           prevChar.isLetter || prevChar.isNumber {
-            textDocumentProxy.deleteBackward()
-            textDocumentProxy.insertText(". ")
-            lastSpaceTapTime = 0
-            updateAutoShift()
-        } else {
+        if tryExpandComposingShortcut() {
+            isProgrammaticEdit = true
             textDocumentProxy.insertText(" ")
+            isProgrammaticEdit = false
             lastSpaceTapTime = now
+            if inputLang == .english {
+                runInstantOfflineCheck()
+                scheduleAiCheck()
+            }
+            return
         }
 
-        runInstantOfflineCheck()
-        scheduleAiCheck()
+        let hadWord = !composingWord.isEmpty
+        composingWord = ""
+
+        if !hadWord && SettingsStore.shared.doubleSpacePeriod && (now - lastSpaceTapTime < 0.32) {
+            let before = textDocumentProxy.documentContextBeforeInput ?? ""
+            if before.hasSuffix(" "),
+               let prevChar = before.dropLast().last,
+               prevChar.isLetter || prevChar.isNumber {
+                isProgrammaticEdit = true
+                textDocumentProxy.deleteBackward()
+                textDocumentProxy.insertText(". ")
+                isProgrammaticEdit = false
+                lastSpaceTapTime = 0
+                if !isCapsLocked && SettingsStore.shared.autoCapEnabled {
+                    isShifted = true
+                    updateShiftVisuals()
+                }
+                if inputLang == .english {
+                    runInstantOfflineCheck()
+                    scheduleAiCheck()
+                }
+                return
+            }
+        }
+
+        isProgrammaticEdit = true
+        textDocumentProxy.insertText(" ")
+        isProgrammaticEdit = false
+        lastSpaceTapTime = now
+
+        if inputLang == .english {
+            runInstantOfflineCheck()
+            scheduleAiCheck()
+        }
     }
 
     private func handleReturn() {
         triggerHaptic()
+        lastKeyInputTime = Date().timeIntervalSince1970
+        _ = tryExpandComposingShortcut()
+        composingWord = ""
+        isProgrammaticEdit = true
         textDocumentProxy.insertText("\n")
+        isProgrammaticEdit = false
         if !isCapsLocked && SettingsStore.shared.autoCapEnabled {
             isShifted = true
             updateShiftVisuals()
@@ -1033,21 +1156,38 @@ final class KeyboardViewController: UIInputViewController {
 
     private func handleBackspace() {
         triggerHaptic()
+        lastKeyInputTime = Date().timeIntervalSince1970
+        if !composingWord.isEmpty {
+            composingWord.removeLast()
+            isProgrammaticEdit = true
+            textDocumentProxy.deleteBackward()
+            isProgrammaticEdit = false
+            return
+        }
+        isProgrammaticEdit = true
         textDocumentProxy.deleteBackward()
+        isProgrammaticEdit = false
         updateAutoShift()
     }
 
     @objc private func handleBackspaceLongPress(_ gesture: UILongPressGestureRecognizer) {
         switch gesture.state {
         case .began:
+            composingWord = ""
             stopBackspaceRepeat()
             backspaceTimer = Timer.scheduledTimer(withTimeInterval: 0.08, repeats: true) { [weak self] _ in
+                self?.lastKeyInputTime = Date().timeIntervalSince1970
+                self?.isProgrammaticEdit = true
                 self?.textDocumentProxy.deleteBackward()
+                self?.isProgrammaticEdit = false
             }
         case .ended, .cancelled, .failed:
             stopBackspaceRepeat()
+            composingWord = ""
             updateAutoShift()
-            scheduleOfflineCheck()
+            if inputLang == .english {
+                scheduleOfflineCheck()
+            }
         default:
             break
         }
@@ -1059,7 +1199,7 @@ final class KeyboardViewController: UIInputViewController {
     }
 
     private func updateAutoShift() {
-        guard SettingsStore.shared.autoCapEnabled, !isCapsLocked, !isNumbersMode else { return }
+        guard SettingsStore.shared.autoCapEnabled, !isCapsLocked, !isNumbersMode, composingWord.isEmpty else { return }
         let before = textDocumentProxy.documentContextBeforeInput ?? ""
         let trimmed = before.trimmingCharacters(in: .whitespaces)
         let shouldShift = trimmed.isEmpty

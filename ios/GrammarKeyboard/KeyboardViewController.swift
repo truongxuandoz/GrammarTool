@@ -52,6 +52,7 @@ final class KeyboardViewController: UIInputViewController {
         }
         panel.onSizeChanged = { [weak self] newSize in
             self?.appliedKeyboardSize = newSize
+            self?.applyKeyboardHeight(animated: true)
         }
         panel.onTapSync = { [weak self] in
             self?.runClipboardSync() ?? ""
@@ -98,6 +99,7 @@ final class KeyboardViewController: UIInputViewController {
     private var isProgrammaticEdit = false
     private var isTrackpadActive = false
     private var trackpadLastX: CGFloat = 0
+    private var keyboardHeightConstraint: NSLayoutConstraint?
     private var appliedKeyboardSize = ""
     private var appliedDefaultLang = ""
     private var composingWord = ""
@@ -186,6 +188,7 @@ final class KeyboardViewController: UIInputViewController {
 
         if store.keyboardSize != appliedKeyboardSize {
             appliedKeyboardSize = store.keyboardSize
+            applyKeyboardHeight(animated: false)
             rebuildKeyRows()
         }
     }
@@ -266,6 +269,12 @@ final class KeyboardViewController: UIInputViewController {
 
         rootStack.addArrangedSubview(toolbarContainer)
         rootStack.addArrangedSubview(keysStack)
+
+        let hc = view.heightAnchor.constraint(equalToConstant: totalKeyboardHeight())
+        hc.priority = UILayoutPriority(999)
+        hc.isActive = true
+        keyboardHeightConstraint = hc
+        keysStack.spacing = rowSpacingForSize()
     }
 
     // MARK: - Grammarly-Style Toolbar
@@ -720,11 +729,37 @@ final class KeyboardViewController: UIInputViewController {
 
     private func keyHeightForDevice() -> CGFloat {
         let isPad = traitCollection.userInterfaceIdiom == .pad
-        let base: CGFloat = isPad ? 52 : 43
         switch SettingsStore.shared.keyboardSize {
-        case "compact": return base - 4
-        case "large": return base + 5
-        default: return base
+        case "compact": return isPad ? 46 : 38
+        case "large": return isPad ? 60 : 51
+        default: return isPad ? 52 : 44
+        }
+    }
+
+    private func rowSpacingForSize() -> CGFloat {
+        switch SettingsStore.shared.keyboardSize {
+        case "compact": return 8
+        case "large": return 11
+        default: return 10
+        }
+    }
+
+    private func totalKeyboardHeight() -> CGFloat {
+        let keyH = keyHeightForDevice()
+        let gap = rowSpacingForSize()
+        // top(6) + toolbar(36) + rootSpacing(8) + 4 rows + 3 gaps + bottom(6)
+        return 6 + 36 + 8 + (keyH * 4 + gap * 3) + 6
+    }
+
+    private func applyKeyboardHeight(animated: Bool) {
+        keysStack.spacing = rowSpacingForSize()
+        keyboardHeightConstraint?.constant = totalKeyboardHeight()
+        if animated {
+            UIView.animate(withDuration: 0.18) {
+                self.view.layoutIfNeeded()
+            }
+        } else {
+            view.setNeedsLayout()
         }
     }
 
@@ -733,6 +768,7 @@ final class KeyboardViewController: UIInputViewController {
         letterButtons.removeAll()
         shiftButton = nil
         spaceButton = nil
+        applyKeyboardHeight(animated: false)
 
         keysStack.arrangedSubviews.forEach {
             keysStack.removeArrangedSubview($0)
@@ -745,7 +781,6 @@ final class KeyboardViewController: UIInputViewController {
 
         if currentPage == .emoji || currentPage == .quickSettings {
             keysStack.distribution = .fill
-            let totalH = keyHeight * 4 + keysStack.spacing * 3
             let panel: UIView
             if currentPage == .emoji {
                 emojiPicker.reloadRecents()
@@ -755,17 +790,7 @@ final class KeyboardViewController: UIInputViewController {
                 quickSettingsPanel.refresh()
                 panel = quickSettingsPanel
             }
-            let wrapper = UIView()
-            wrapper.translatesAutoresizingMaskIntoConstraints = false
-            wrapper.heightAnchor.constraint(equalToConstant: totalH).isActive = true
-            wrapper.addSubview(panel)
-            NSLayoutConstraint.activate([
-                panel.topAnchor.constraint(equalTo: wrapper.topAnchor),
-                panel.bottomAnchor.constraint(equalTo: wrapper.bottomAnchor),
-                panel.leadingAnchor.constraint(equalTo: wrapper.leadingAnchor),
-                panel.trailingAnchor.constraint(equalTo: wrapper.trailingAnchor)
-            ])
-            keysStack.addArrangedSubview(wrapper)
+            keysStack.addArrangedSubview(panel)
             return
         }
 
@@ -816,7 +841,6 @@ final class KeyboardViewController: UIInputViewController {
         row.axis = .horizontal
         row.spacing = spacing
         row.distribution = .fillEqually
-        row.heightAnchor.constraint(equalToConstant: height).isActive = true
 
         for k in keys {
             let btn = makeLetterKey(base: k, isLetter: trackLetters)
@@ -828,7 +852,6 @@ final class KeyboardViewController: UIInputViewController {
 
     private func addIndentedRow(_ keys: [String], indent: CGFloat, height: CGFloat, spacing: CGFloat) {
         let wrapper = UIView()
-        wrapper.heightAnchor.constraint(equalToConstant: height).isActive = true
 
         let row = UIStackView()
         row.axis = .horizontal
@@ -856,7 +879,6 @@ final class KeyboardViewController: UIInputViewController {
         let outer = UIStackView()
         outer.axis = .horizontal
         outer.spacing = spacing + 4
-        outer.heightAnchor.constraint(equalToConstant: height).isActive = true
 
         let leftSpecial: UIButton
         switch page {
@@ -910,7 +932,6 @@ final class KeyboardViewController: UIInputViewController {
         let row = UIStackView()
         row.axis = .horizontal
         row.spacing = spacing
-        row.heightAnchor.constraint(equalToConstant: height).isActive = true
 
         let modeTitle = (currentPage == .letters) ? "123" : "ABC"
         let modeBtn = makeSpecialTextKey(modeTitle) { [weak self] in

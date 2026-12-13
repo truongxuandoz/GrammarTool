@@ -197,6 +197,10 @@ final class KeyboardViewController: UIInputViewController {
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
         syncSettingsFromStore()
+        if inputLang == .english {
+            scheduleOfflineCheck(delay: 0.15)
+            scheduleAiCheck()
+        }
     }
 
     private func syncSettingsFromStore() {
@@ -592,14 +596,14 @@ final class KeyboardViewController: UIInputViewController {
         return String(chars.reversed())
     }
 
-    private func scheduleOfflineCheck() {
+    private func scheduleOfflineCheck(delay: TimeInterval = 0.28) {
         offlineDebounceItem?.cancel()
         guard inputLang == .english else { return }
         let item = DispatchWorkItem { [weak self] in
             self?.runInstantOfflineCheck()
         }
         offlineDebounceItem = item
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25, execute: item)
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: item)
     }
 
     private func runInstantOfflineCheck() {
@@ -624,14 +628,14 @@ final class KeyboardViewController: UIInputViewController {
             return
         }
 
-        let text = currentSentenceBeforeCursor().trimmingCharacters(in: .whitespacesAndNewlines)
-        guard text.split(separator: " ").count >= 3, text != lastAiCheckedText else { return }
-
         let item = DispatchWorkItem { [weak self] in
-            self?.runAiCheck(silentIfClean: true)
+            guard let self else { return }
+            let text = self.currentSentenceBeforeCursor().trimmingCharacters(in: .whitespacesAndNewlines)
+            guard text.split(separator: " ").count >= 2, text != self.lastAiCheckedText else { return }
+            self.runAiCheck(silentIfClean: true)
         }
         aiDebounceItem = item
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.1, execute: item)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.85, execute: item)
     }
 
     private func runManualCheck() {
@@ -1342,9 +1346,12 @@ final class KeyboardViewController: UIInputViewController {
                 updateShiftVisuals()
             }
             if inputLang == .english {
-                runInstantOfflineCheck()
+                scheduleOfflineCheck(delay: 0.08)
                 scheduleAiCheck()
             }
+        } else if inputLang == .english {
+            scheduleOfflineCheck(delay: 0.35)
+            scheduleAiCheck()
         }
     }
 
@@ -1359,7 +1366,7 @@ final class KeyboardViewController: UIInputViewController {
             isProgrammaticEdit = false
             lastSpaceTapTime = now
             if inputLang == .english {
-                runInstantOfflineCheck()
+                scheduleOfflineCheck(delay: 0.08)
                 scheduleAiCheck()
             }
             return
@@ -1383,7 +1390,7 @@ final class KeyboardViewController: UIInputViewController {
                     updateShiftVisuals()
                 }
                 if inputLang == .english {
-                    runInstantOfflineCheck()
+                    scheduleOfflineCheck(delay: 0.08)
                     scheduleAiCheck()
                 }
                 return
@@ -1396,7 +1403,7 @@ final class KeyboardViewController: UIInputViewController {
         lastSpaceTapTime = now
 
         if inputLang == .english {
-            runInstantOfflineCheck()
+            scheduleOfflineCheck(delay: 0.08)
             scheduleAiCheck()
         }
     }

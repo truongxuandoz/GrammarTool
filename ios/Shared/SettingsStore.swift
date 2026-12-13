@@ -1,8 +1,6 @@
 import Foundation
 
 /// Shared settings between the main iOS app and the Keyboard Extension.
-/// Uses App Group UserDefaults when signed with an App Group entitlement,
-/// falling back cleanly to standard UserDefaults for unsigned/sideloaded builds.
 public final class SettingsStore {
     public static let shared = SettingsStore()
     public static let appGroupId = "group.com.grammartool.ios"
@@ -13,6 +11,13 @@ public final class SettingsStore {
         static let apiKey = "hermes_api_key"
         static let targetLang = "target_lang"
         static let autoCheck = "auto_check_enabled"
+        static let hapticEnabled = "kb_haptic_enabled"
+        static let autoCapEnabled = "kb_auto_cap_enabled"
+        static let doubleSpacePeriod = "kb_double_space_period"
+        static let defaultInputLang = "kb_default_input_lang"
+        static let keyboardSize = "kb_size_preset"
+        static let ignoredWords = "kb_ignored_words"
+        static let fixesCount = "stats_fixes_count"
     }
 
     private let defaults: UserDefaults
@@ -69,10 +74,61 @@ public final class SettingsStore {
     }
 
     public var autoCheckEnabled: Bool {
-        get {
-            if defaults.object(forKey: Keys.autoCheck) == nil { return true }
-            return defaults.bool(forKey: Keys.autoCheck)
-        }
+        get { defaults.object(forKey: Keys.autoCheck) == nil ? true : defaults.bool(forKey: Keys.autoCheck) }
         set { defaults.set(newValue, forKey: Keys.autoCheck) }
+    }
+
+    public var hapticEnabled: Bool {
+        get { defaults.object(forKey: Keys.hapticEnabled) == nil ? true : defaults.bool(forKey: Keys.hapticEnabled) }
+        set { defaults.set(newValue, forKey: Keys.hapticEnabled) }
+    }
+
+    public var autoCapEnabled: Bool {
+        get { defaults.object(forKey: Keys.autoCapEnabled) == nil ? true : defaults.bool(forKey: Keys.autoCapEnabled) }
+        set { defaults.set(newValue, forKey: Keys.autoCapEnabled) }
+    }
+
+    public var doubleSpacePeriod: Bool {
+        get { defaults.object(forKey: Keys.doubleSpacePeriod) == nil ? true : defaults.bool(forKey: Keys.doubleSpacePeriod) }
+        set { defaults.set(newValue, forKey: Keys.doubleSpacePeriod) }
+    }
+
+    /// `"EN"` or `"VI"`
+    public var defaultInputLang: String {
+        get { defaults.string(forKey: Keys.defaultInputLang) ?? "EN" }
+        set { defaults.set(newValue, forKey: Keys.defaultInputLang) }
+    }
+
+    /// `"compact"`, `"standard"`, or `"large"`
+    public var keyboardSize: String {
+        get { defaults.string(forKey: Keys.keyboardSize) ?? "standard" }
+        set { defaults.set(newValue, forKey: Keys.keyboardSize) }
+    }
+
+    public var ignoredWords: [String] {
+        get { defaults.stringArray(forKey: Keys.ignoredWords) ?? [] }
+        set { defaults.set(newValue, forKey: Keys.ignoredWords) }
+    }
+
+    public var fixesCount: Int {
+        get { defaults.integer(forKey: Keys.fixesCount) }
+        set { defaults.set(newValue, forKey: Keys.fixesCount) }
+    }
+
+    public func isIgnored(_ word: String) -> Bool {
+        let key = word.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return ignoredWords.contains(where: { $0.lowercased() == key })
+    }
+
+    public func addIgnored(_ word: String) {
+        let trimmed = word.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, !isIgnored(trimmed) else { return }
+        var list = ignoredWords
+        list.insert(trimmed, at: 0)
+        ignoredWords = list
+    }
+
+    public func removeIgnored(_ word: String) {
+        ignoredWords = ignoredWords.filter { $0.lowercased() != word.lowercased() }
     }
 }

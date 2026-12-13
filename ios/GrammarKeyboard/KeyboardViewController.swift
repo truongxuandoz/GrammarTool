@@ -21,12 +21,20 @@ final class KeyboardViewController: UIInputViewController {
     private let offlineChecker = OfflineGrammarChecker()
     private let haptic = UIImpactFeedbackGenerator(style: .light)
 
+    // Cached key references for zero-allocation Shift & Language updates (120Hz smooth)
+    private var letterButtons: [(button: UIButton, base: String)] = []
+    private var shiftButton: UIButton?
+    private var spaceButton: UIButton?
+    private var langButton: UIButton?
+
     private var isShifted = true
     private var isCapsLocked = false
     private var isNumbersMode = false
     private var inputLang: InputLanguage = .english
 
-    private var debounceWorkItem: DispatchWorkItem?
+    private var offlineDebounceItem: DispatchWorkItem?
+    private var aiDebounceItem: DispatchWorkItem?
+    private var activeAiTask: Task<Void, Never>?
     private var backspaceTimer: Timer?
     private var lastSpaceTapTime: TimeInterval = 0
     private var lastShiftTapTime: TimeInterval = 0
@@ -47,7 +55,7 @@ final class KeyboardViewController: UIInputViewController {
     }
     private let letterKeyPressedBg = UIColor { t in
         t.userInterfaceStyle == .dark
-            ? UIColor(red: 0.40, green: 0.40, blue: 0.42, alpha: 1.0)
+            ? UIColor(red: 0.42, green: 0.42, blue: 0.44, alpha: 1.0)
             : UIColor(red: 0.90, green: 0.91, blue: 0.93, alpha: 1.0)
     }
     private let specialKeyBg = UIColor { t in
@@ -55,29 +63,45 @@ final class KeyboardViewController: UIInputViewController {
             ? UIColor(red: 0.20, green: 0.20, blue: 0.21, alpha: 1.0)
             : UIColor(red: 0.68, green: 0.70, blue: 0.75, alpha: 1.0)
     }
-    private let activeShiftBg = UIColor { t in
-        t.userInterfaceStyle == .dark ? UIColor.white : UIColor.white
+    private let pillBg = UIColor { t in
+        t.userInterfaceStyle == .dark
+            ? UIColor(red: 0.17, green: 0.17, blue: 0.19, alpha: 1.0)
+            : UIColor(red: 0.96, green: 0.96, blue: 0.97, alpha: 1.0)
     }
     private let accentGreen = UIColor(red: 0.086, green: 0.639, blue: 0.290, alpha: 1.0)
+    private let alertRed = UIColor(red: 0.863, green: 0.149, blue: 0.149, alpha: 1.0)
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        haptic.prepare()
+        inputLang = InputLanguage(rawValue: SettingsStore.shared.defaultInputLang) ?? .english
+        isShifted = SettingsStore.shared.autoCapEnabled
+        if SettingsStore.shared.hapticEnabled {
+            haptic.prepare()
+        }
         setupLayout()
-        renderToolbarIdle(status: hasFullAccess ? nil : "Offline")
+        renderToolbarDefault(status: nil)
         rebuildKeyRows()
     }
 
     override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
         stopBackspaceRepeat()
+        activeAiTask?.cancel()
+        offlineDebounceItem?.cancel()
+        aiDebounceItem?.cancel()
     }
 
     override func textDidChange(_ textInput: UITextInput?) {
         super.textDidChange(textInput)
         updateAutoShift()
-        runInstantOfflineCheck()
+        scheduleOfflineCheck()
         scheduleAiCheck()
+    }
+
+    private func triggerHaptic() {
+        if SettingsStore.shared.hapticEnabled {
+            haptic.impactOccurred()
+        }
     }
 
     private func setupLayout() {
@@ -95,7 +119,7 @@ final class KeyboardViewController: UIInputViewController {
             rootStack.bottomAnchor.constraint(equalTo: view.bottomAnchor, constant: -6)
         ])
 
-        // Plain UIView container (no UIScrollView -> avoids iOS 26 Liquid Glass top scroll blur!)
+        // Plain UIView toolbar (no UIScrollView -> zero iOS 26 Liquid Glass blur)
         toolbarContainer.backgroundColor = .clear
         toolbarContainer.translatesAutoresizingMaskIntoConstraints = false
         toolbarContainer.heightAnchor.constraint(equalToConstant: 36).isActive = true
@@ -122,7 +146,7 @@ final class KeyboardViewController: UIInputViewController {
         rootStack.addArrangedSubview(keysStack)
     }
 
-    // MARK: - Grammar Toolbar (Clean, Zero Blur)
+    // MARK: - Grammarly-Style Toolbar
 
     private func clearToolbar() {
         toolbarStack.arrangedSubviews.forEach {
@@ -131,22 +155,51 @@ final class KeyboardViewController: UIInputViewController {
         }
     }
 
-    private func renderToolbarIdle(status: String?) {
+    private func makeStatusBadge(count: Int) -> UIButton {
+        let btn = UIButton(type: .system)
+        btn.translatesAutoresizingMaskIntoConstraints = false
+        btn.widthAnchor.constraint(equalToConstant: 28).isActive = true
+        btn.heightAnchor.constraint(equalToConstant: 28).isActive = true
+        btn.layer.cornerRadius = 14
+
+        if count > 0 {
+            btn.backgroundColor = alertRed
+            btn.setTitle("\(min(count, 9))", for: .normal)
+            btn.setTitleColor(.white, for: .normal)
+            btn.titleLabel?.font = UIFont.systemFont(ofSize: 13, weight: .bold)
+        } else {
+            btn.backgroundColor = accentGreen
+            let cfg = UIImage.SymbolConfiguration(pointSize: 12, weight: .bold)
+            btn.setImage(UIImage(systemName: "checkmark", withConfiguration: cfg), for: .normal)
+            btn.tintColor = .white
+        }
+
+        btn.addAction(UIAction { [weak self] _ in
+            self?.triggerHaptic()
+            self?.runManualCheck()
+        }, for: .touchUpInside)
+        return btn
+    }
+
+    private func renderToolbarDefault(status: String?) {
         clearToolbar()
 
-        let checkBtn = makeToolbarPill(title: "Check", style: .subtle) { [weak self] in
-            self?.runManualCheck()
-        }
-        let rewriteBtn = makeToolbarPill(title: "Rewrite", style: .subtle) { [weak self] in
-            self?.runRewrite(tone: "natural")
-        }
-        let viToEnBtn = makeToolbarPill(title: "VI -> EN", style: .subtle) { [weak self] in
-            self?.runRewrite(tone: "vietlish")
-        }
+        toolbarStack.addArrangedSubview(makeStatusBadge(count: currentSuggestions.count))
 
-        toolbarStack.addArrangedSubview(checkBtn)
-        toolbarStack.addArrangedSubview(rewriteBtn)
-        toolbarStack.addArrangedSubview(viToEnBtn)
+        toolbarStack.addArrangedSubview(makeToolbarPill(title: "Rewrite", symbol: "sparkles", style: .subtle) { [weak self] in
+            self?.triggerHaptic()
+            self?.renderTonePickerToolbar()
+        })
+
+        toolbarStack.addArrangedSubview(makeToolbarPill(title: "Syn", symbol: "book", style: .subtle) { [weak self] in
+            self?.triggerHaptic()
+            self?.runQuickSynonyms()
+        })
+
+        toolbarStack.addArrangedSubview(makeToolbarPill(title: "VI->EN", symbol: nil, style: .subtle) { [weak self] in
+            self?.triggerHaptic()
+            self?.runRewrite(tone: "vietlish")
+        })
 
         if let status, !status.isEmpty {
             let lbl = UILabel()
@@ -158,36 +211,87 @@ final class KeyboardViewController: UIInputViewController {
         }
     }
 
+    private func renderTonePickerToolbar() {
+        clearToolbar()
+
+        let tones: [(String, String)] = [
+            ("Natural", "natural"),
+            ("Formal", "formal"),
+            ("Concise", "concise"),
+            ("Friendly", "friendly")
+        ]
+        for (label, tone) in tones {
+            toolbarStack.addArrangedSubview(makeToolbarPill(title: label, symbol: nil, style: .subtle) { [weak self] in
+                self?.triggerHaptic()
+                self?.runRewrite(tone: tone)
+            })
+        }
+
+        toolbarStack.addArrangedSubview(makeToolbarPill(title: "×", symbol: nil, style: .subtle) { [weak self] in
+            self?.renderToolbarDefault(status: nil)
+        })
+    }
+
     private func renderToolbarSuggestions(_ suggestions: [GrammarSuggestion]) {
         clearToolbar()
 
         if suggestions.isEmpty {
-            renderToolbarIdle(status: nil)
+            renderToolbarDefault(status: nil)
             return
         }
 
+        toolbarStack.addArrangedSubview(makeStatusBadge(count: suggestions.count))
+
         for suggestion in suggestions.prefix(2) {
-            let title = "\(suggestion.original) -> \(suggestion.suggestion)"
-            let pill = makeToolbarPill(title: title, style: .primary) { [weak self] in
+            let title = "\(suggestion.original) → \(suggestion.suggestion)"
+            toolbarStack.addArrangedSubview(makeToolbarPill(title: title, symbol: nil, style: .primary) { [weak self] in
                 self?.applySuggestion(suggestion)
-            }
-            toolbarStack.addArrangedSubview(pill)
+            })
         }
 
-        let dismissBtn = makeToolbarPill(title: "×", style: .subtle) { [weak self] in
+        toolbarStack.addArrangedSubview(makeToolbarPill(title: "×", symbol: nil, style: .subtle) { [weak self] in
             self?.currentSuggestions = []
-            self?.renderToolbarIdle(status: nil)
+            self?.renderToolbarDefault(status: nil)
+        })
+    }
+
+    private func renderSynonymToolbar(word: String, synonyms: [String]) {
+        clearToolbar()
+
+        if synonyms.isEmpty {
+            renderToolbarDefault(status: "No synonyms")
+            return
         }
-        toolbarStack.addArrangedSubview(dismissBtn)
+
+        for syn in synonyms.prefix(4) {
+            toolbarStack.addArrangedSubview(makeToolbarPill(title: syn, symbol: nil, style: .primary) { [weak self] in
+                guard let self else { return }
+                self.triggerHaptic()
+                let before = self.currentSentenceBeforeCursor()
+                if let range = before.range(of: word, options: .backwards) {
+                    let updated = before.replacingCharacters(in: range, with: syn)
+                    self.replaceTextBeforeCursor(original: before, replacement: updated)
+                }
+                self.renderToolbarDefault(status: nil)
+            })
+        }
+
+        toolbarStack.addArrangedSubview(makeToolbarPill(title: "×", symbol: nil, style: .subtle) { [weak self] in
+            self?.renderToolbarDefault(status: nil)
+        })
     }
 
     private enum PillStyle { case primary, subtle }
 
-    private func makeToolbarPill(title: String, style: PillStyle, action: @escaping () -> Void) -> UIButton {
+    private func makeToolbarPill(title: String, symbol: String?, style: PillStyle, action: @escaping () -> Void) -> UIButton {
         var config = UIButton.Configuration.filled()
         config.title = title
+        if let symbol {
+            config.image = UIImage(systemName: symbol, withConfiguration: UIImage.SymbolConfiguration(pointSize: 11, weight: .semibold))
+            config.imagePadding = 4
+        }
         config.contentInsets = NSDirectionalEdgeInsets(top: 5, leading: 10, bottom: 5, trailing: 10)
-        config.cornerStyle = .medium
+        config.cornerStyle = .capsule
         config.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { incoming in
             var out = incoming
             out.font = UIFont.systemFont(ofSize: 12.5, weight: style == .primary ? .semibold : .medium)
@@ -199,8 +303,10 @@ final class KeyboardViewController: UIInputViewController {
             config.baseBackgroundColor = accentGreen
             config.baseForegroundColor = .white
         case .subtle:
-            config.baseBackgroundColor = specialKeyBg
+            config.baseBackgroundColor = pillBg
             config.baseForegroundColor = .label
+            config.background.strokeColor = UIColor.separator
+            config.background.strokeWidth = 0.6
         }
 
         let btn = UIButton(configuration: config)
@@ -208,7 +314,7 @@ final class KeyboardViewController: UIInputViewController {
         return btn
     }
 
-    // MARK: - Hybrid Grammar Checking (Tier-1 Offline + Tier-2 AI)
+    // MARK: - Hybrid Grammar Checking (Throttled for Performance)
 
     private func currentSentenceBeforeCursor() -> String {
         let before = textDocumentProxy.documentContextBeforeInput ?? ""
@@ -231,20 +337,45 @@ final class KeyboardViewController: UIInputViewController {
         return String(chars.reversed())
     }
 
+    private func lastWordForSynonym() -> String {
+        let before = (textDocumentProxy.documentContextBeforeInput ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        var chars: [Character] = []
+        for ch in before.reversed() {
+            if ch.isLetter {
+                chars.append(ch)
+            } else {
+                break
+            }
+        }
+        return String(chars.reversed())
+    }
+
+    private func scheduleOfflineCheck() {
+        offlineDebounceItem?.cancel()
+        guard inputLang == .english else { return }
+        let item = DispatchWorkItem { [weak self] in
+            self?.runInstantOfflineCheck()
+        }
+        offlineDebounceItem = item
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25, execute: item)
+    }
+
     private func runInstantOfflineCheck() {
         guard inputLang == .english else { return }
         let text = currentSentenceBeforeCursor()
-        let issues = offlineChecker.check(text: text)
+        let issues = offlineChecker
+            .check(text: text)
+            .filter { !SettingsStore.shared.isIgnored($0.original) }
         currentSuggestions = issues
         if !issues.isEmpty {
             renderToolbarSuggestions(issues)
         } else {
-            renderToolbarIdle(status: hasFullAccess ? nil : "Offline")
+            renderToolbarDefault(status: nil)
         }
     }
 
     private func scheduleAiCheck() {
-        debounceWorkItem?.cancel()
+        aiDebounceItem?.cancel()
         guard hasFullAccess,
               inputLang == .english,
               SettingsStore.shared.autoCheckEnabled,
@@ -258,19 +389,20 @@ final class KeyboardViewController: UIInputViewController {
         let item = DispatchWorkItem { [weak self] in
             self?.runAiCheck(silentIfClean: true)
         }
-        debounceWorkItem = item
+        aiDebounceItem = item
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.1, execute: item)
     }
 
     private func runManualCheck() {
         let text = currentSentenceBeforeCursor().trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else {
-            renderToolbarIdle(status: "Type a sentence")
+            renderToolbarDefault(status: "Type text")
             return
         }
 
-        // Always run instant offline check first
-        let offline = offlineChecker.check(text: text)
+        let offline = offlineChecker
+            .check(text: text)
+            .filter { !SettingsStore.shared.isIgnored($0.original) }
         if !offline.isEmpty {
             currentSuggestions = offline
             renderToolbarSuggestions(offline)
@@ -279,7 +411,7 @@ final class KeyboardViewController: UIInputViewController {
         if hasFullAccess && !SettingsStore.shared.apiKey.isEmpty {
             runAiCheck(silentIfClean: false)
         } else if offline.isEmpty {
-            renderToolbarIdle(status: hasFullAccess ? "Looks good" : "Enable Full Access for AI")
+            renderToolbarDefault(status: hasFullAccess ? "Clean" : "Offline")
         }
     }
 
@@ -288,27 +420,62 @@ final class KeyboardViewController: UIInputViewController {
         guard !text.isEmpty else { return }
         lastAiCheckedText = text
         if !silentIfClean {
-            renderToolbarIdle(status: "Checking AI...")
+            renderToolbarDefault(status: "Checking...")
         }
 
-        Task { [weak self] in
+        activeAiTask?.cancel()
+        activeAiTask = Task { [weak self] in
             do {
                 let aiIssues = try await AiGrammarClient.shared.checkGrammar(text: text)
+                guard !Task.isCancelled else { return }
                 await MainActor.run {
                     guard let self else { return }
-                    let merged = self.mergeSuggestions(offline: self.offlineChecker.check(text: text), ai: aiIssues)
+                    let offline = self.offlineChecker.check(text: text)
+                    let merged = self.mergeSuggestions(offline: offline, ai: aiIssues)
+                        .filter { !SettingsStore.shared.isIgnored($0.original) }
                     self.currentSuggestions = merged
                     if merged.isEmpty {
-                        self.renderToolbarIdle(status: silentIfClean ? nil : "Looks good")
+                        self.renderToolbarDefault(status: silentIfClean ? nil : "Clean")
                     } else {
                         self.renderToolbarSuggestions(merged)
                     }
                 }
             } catch {
+                guard !Task.isCancelled else { return }
                 await MainActor.run {
                     if !silentIfClean {
-                        self?.renderToolbarIdle(status: "Offline mode")
+                        self?.renderToolbarDefault(status: "Offline")
                     }
+                }
+            }
+        }
+    }
+
+    private func runQuickSynonyms() {
+        guard hasFullAccess else {
+            renderToolbarDefault(status: "Bật Full Access")
+            return
+        }
+        let word = lastWordForSynonym()
+        guard word.count >= 2 else {
+            renderToolbarDefault(status: "Gõ 1 từ trước")
+            return
+        }
+        let context = currentSentenceBeforeCursor()
+        renderToolbarDefault(status: "Finding...")
+
+        activeAiTask?.cancel()
+        activeAiTask = Task { [weak self] in
+            do {
+                let syns = try await AiGrammarClient.shared.quickSynonyms(word: word, context: context)
+                guard !Task.isCancelled else { return }
+                await MainActor.run {
+                    self?.renderSynonymToolbar(word: word, synonyms: syns)
+                }
+            } catch {
+                guard !Task.isCancelled else { return }
+                await MainActor.run {
+                    self?.renderToolbarDefault(status: "AI error")
                 }
             }
         }
@@ -326,29 +493,33 @@ final class KeyboardViewController: UIInputViewController {
 
     private func runRewrite(tone: String) {
         guard hasFullAccess else {
-            renderToolbarIdle(status: "Bật Full Access trong Cài đặt")
+            renderToolbarDefault(status: "Bật Full Access")
             return
         }
         let sentence = currentSentenceBeforeCursor()
         let trimmed = sentence.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
-            renderToolbarIdle(status: "Nhập câu trước")
+            renderToolbarDefault(status: "Nhập câu trước")
             return
         }
-        renderToolbarIdle(status: "Rewriting...")
+        renderToolbarDefault(status: "Rewriting...")
 
-        Task { [weak self] in
+        activeAiTask?.cancel()
+        activeAiTask = Task { [weak self] in
             do {
                 let rewritten = try await AiGrammarClient.shared.rewrite(text: trimmed, tone: tone)
+                guard !Task.isCancelled else { return }
                 await MainActor.run {
                     guard let self, !rewritten.isEmpty else { return }
                     self.replaceTextBeforeCursor(original: sentence, replacement: rewritten)
                     self.currentSuggestions = []
-                    self.renderToolbarIdle(status: "Done")
+                    SettingsStore.shared.fixesCount += 1
+                    self.renderToolbarDefault(status: "Done")
                 }
             } catch {
+                guard !Task.isCancelled else { return }
                 await MainActor.run {
-                    self?.renderToolbarIdle(status: "AI error — check key")
+                    self?.renderToolbarDefault(status: "AI error")
                 }
             }
         }
@@ -356,14 +527,13 @@ final class KeyboardViewController: UIInputViewController {
 
     private func applySuggestion(_ item: GrammarSuggestion) {
         let before = currentSentenceBeforeCursor()
-        guard let range = before.range(of: item.original, options: .backwards) else {
-            return
-        }
+        guard let range = before.range(of: item.original, options: .backwards) else { return }
         let updated = before.replacingCharacters(in: range, with: item.suggestion)
         replaceTextBeforeCursor(original: before, replacement: updated)
         currentSuggestions.removeAll { $0 == item }
+        SettingsStore.shared.fixesCount += 1
         renderToolbarSuggestions(currentSuggestions)
-        haptic.impactOccurred()
+        triggerHaptic()
     }
 
     private func replaceTextBeforeCursor(original: String, replacement: String) {
@@ -373,37 +543,67 @@ final class KeyboardViewController: UIInputViewController {
         textDocumentProxy.insertText(replacement)
     }
 
-    // MARK: - Native iOS 26 Adaptive Keyboard Layout
+    // MARK: - Native iOS 26 Keyboard Layout (Zero-Rebuild Shift)
+
+    private func keyHeightForDevice() -> CGFloat {
+        let isPad = traitCollection.userInterfaceIdiom == .pad
+        let base: CGFloat = isPad ? 52 : 43
+        switch SettingsStore.shared.keyboardSize {
+        case "compact": return base - 4
+        case "large": return base + 5
+        default: return base
+        }
+    }
 
     private func rebuildKeyRows() {
+        letterButtons.removeAll()
+        shiftButton = nil
+        spaceButton = nil
+        langButton = nil
+
         keysStack.arrangedSubviews.forEach {
             keysStack.removeArrangedSubview($0)
             $0.removeFromSuperview()
         }
 
         let isPad = traitCollection.userInterfaceIdiom == .pad
-        let keyHeight: CGFloat = isPad ? 52 : 43
+        let keyHeight = keyHeightForDevice()
         let hGap: CGFloat = isPad ? 7 : 6
 
         if isNumbersMode {
-            addUniformRow(["1", "2", "3", "4", "5", "6", "7", "8", "9", "0"], height: keyHeight, spacing: hGap)
-            addUniformRow(["-", "/", ":", ";", "(", ")", "$", "&", "@", "\""], height: keyHeight, spacing: hGap)
-            addThirdRow(letters: [".", ",", "?", "!", "'", "-", "+"], isNumbers: true, height: keyHeight, spacing: hGap)
+            addUniformRow(["1", "2", "3", "4", "5", "6", "7", "8", "9", "0"], height: keyHeight, spacing: hGap, trackLetters: false)
+            addUniformRow(["-", "/", ":", ";", "(", ")", "$", "&", "@", "\""], height: keyHeight, spacing: hGap, trackLetters: false)
+            addThirdRow(keys: [".", ",", "?", "!", "'", "-", "+"], isNumbers: true, height: keyHeight, spacing: hGap)
         } else {
-            let upper = isShifted || isCapsLocked
-            let r1 = ["q", "w", "e", "r", "t", "y", "u", "i", "o", "p"].map { upper ? $0.uppercased() : $0 }
-            let r2 = ["a", "s", "d", "f", "g", "h", "j", "k", "l"].map { upper ? $0.uppercased() : $0 }
-            let r3 = ["z", "x", "c", "v", "b", "n", "m"].map { upper ? $0.uppercased() : $0 }
-
-            addUniformRow(r1, height: keyHeight, spacing: hGap)
-            addIndentedRow(r2, indent: isPad ? 28 : 18, height: keyHeight, spacing: hGap)
-            addThirdRow(letters: r3, isNumbers: false, height: keyHeight, spacing: hGap)
+            addUniformRow(["q", "w", "e", "r", "t", "y", "u", "i", "o", "p"], height: keyHeight, spacing: hGap, trackLetters: true)
+            addIndentedRow(["a", "s", "d", "f", "g", "h", "j", "k", "l"], indent: isPad ? 28 : 18, height: keyHeight, spacing: hGap)
+            addThirdRow(keys: ["z", "x", "c", "v", "b", "n", "m"], isNumbers: false, height: keyHeight, spacing: hGap)
+            updateShiftVisuals()
         }
 
         addBottomRow(height: keyHeight, spacing: hGap, isPad: isPad)
     }
 
-    private func addUniformRow(_ keys: [String], height: CGFloat, spacing: CGFloat) {
+    /// Updates all letter key labels & Shift button appearance in-place (<0.05ms, zero view rebuilds).
+    private func updateShiftVisuals() {
+        let upper = isShifted || isCapsLocked
+        for item in letterButtons {
+            let label = upper ? item.base.uppercased() : item.base
+            if item.button.title(for: .normal) != label {
+                item.button.setTitle(label, for: .normal)
+            }
+        }
+        if let sBtn = shiftButton {
+            let active = isShifted || isCapsLocked
+            let symbol = isCapsLocked ? "capslock.fill" : (isShifted ? "shift.fill" : "shift")
+            let cfg = UIImage.SymbolConfiguration(pointSize: 17, weight: .medium)
+            sBtn.setImage(UIImage(systemName: symbol, withConfiguration: cfg), for: .normal)
+            sBtn.tintColor = active ? .black : .label
+            sBtn.backgroundColor = active ? .white : specialKeyBg
+        }
+    }
+
+    private func addUniformRow(_ keys: [String], height: CGFloat, spacing: CGFloat, trackLetters: Bool) {
         let row = UIStackView()
         row.axis = .horizontal
         row.spacing = spacing
@@ -411,7 +611,9 @@ final class KeyboardViewController: UIInputViewController {
         row.heightAnchor.constraint(equalToConstant: height).isActive = true
 
         for k in keys {
-            row.addArrangedSubview(makeLetterKey(k))
+            let btn = makeLetterKey(base: k, isLetter: trackLetters)
+            if trackLetters { letterButtons.append((btn, k)) }
+            row.addArrangedSubview(btn)
         }
         keysStack.addArrangedSubview(row)
     }
@@ -435,12 +637,14 @@ final class KeyboardViewController: UIInputViewController {
         ])
 
         for k in keys {
-            row.addArrangedSubview(makeLetterKey(k))
+            let btn = makeLetterKey(base: k, isLetter: true)
+            letterButtons.append((btn, k))
+            row.addArrangedSubview(btn)
         }
         keysStack.addArrangedSubview(wrapper)
     }
 
-    private func addThirdRow(letters: [String], isNumbers: Bool, height: CGFloat, spacing: CGFloat) {
+    private func addThirdRow(keys: [String], isNumbers: Bool, height: CGFloat, spacing: CGFloat) {
         let outer = UIStackView()
         outer.axis = .horizontal
         outer.spacing = spacing + 4
@@ -452,10 +656,11 @@ final class KeyboardViewController: UIInputViewController {
                 self?.textDocumentProxy.insertText("#")
             }
         } else {
-            let symbolName = isCapsLocked ? "capslock.fill" : (isShifted ? "shift.fill" : "shift")
-            leftSpecial = makeSpecialSymbolKey(symbolName, highlighted: isShifted || isCapsLocked) { [weak self] in
+            let btn = makeSpecialSymbolKey("shift", highlighted: false) { [weak self] in
                 self?.handleShiftTap()
             }
+            shiftButton = btn
+            leftSpecial = btn
         }
         leftSpecial.widthAnchor.constraint(equalToConstant: 44).isActive = true
 
@@ -463,8 +668,10 @@ final class KeyboardViewController: UIInputViewController {
         midRow.axis = .horizontal
         midRow.spacing = spacing
         midRow.distribution = .fillEqually
-        for k in letters {
-            midRow.addArrangedSubview(makeLetterKey(k))
+        for k in keys {
+            let btn = makeLetterKey(base: k, isLetter: !isNumbers)
+            if !isNumbers { letterButtons.append((btn, k)) }
+            midRow.addArrangedSubview(btn)
         }
 
         let deleteBtn = makeSpecialSymbolKey("delete.left", highlighted: false) { [weak self] in
@@ -472,7 +679,7 @@ final class KeyboardViewController: UIInputViewController {
         }
         deleteBtn.widthAnchor.constraint(equalToConstant: 44).isActive = true
         let longPress = UILongPressGestureRecognizer(target: self, action: #selector(handleBackspaceLongPress(_:)))
-        longPress.minimumPressDuration = 0.35
+        longPress.minimumPressDuration = 0.32
         deleteBtn.addGestureRecognizer(longPress)
 
         outer.addArrangedSubview(leftSpecial)
@@ -488,20 +695,23 @@ final class KeyboardViewController: UIInputViewController {
         row.heightAnchor.constraint(equalToConstant: height).isActive = true
 
         let modeBtn = makeSpecialTextKey(isNumbersMode ? "ABC" : "123") { [weak self] in
+            self?.triggerHaptic()
             self?.isNumbersMode.toggle()
             self?.rebuildKeyRows()
         }
         modeBtn.widthAnchor.constraint(equalToConstant: isPad ? 72 : 48).isActive = true
         row.addArrangedSubview(modeBtn)
 
-        let langBtn = makeSpecialTextKey(inputLang.rawValue) { [weak self] in
+        let lBtn = makeSpecialTextKey(inputLang.rawValue) { [weak self] in
             guard let self else { return }
             self.inputLang = (self.inputLang == .english) ? .vietnamese : .english
-            self.haptic.impactOccurred()
-            self.rebuildKeyRows()
+            self.triggerHaptic()
+            self.langButton?.setTitle(self.inputLang.rawValue, for: .normal)
+            self.spaceButton?.setTitle(self.inputLang.spaceTitle, for: .normal)
         }
-        langBtn.widthAnchor.constraint(equalToConstant: isPad ? 62 : 44).isActive = true
-        row.addArrangedSubview(langBtn)
+        lBtn.widthAnchor.constraint(equalToConstant: isPad ? 62 : 44).isActive = true
+        langButton = lBtn
+        row.addArrangedSubview(lBtn)
 
         if needsInputModeSwitchKey {
             let globeBtn = makeSpecialSymbolKey("globe", highlighted: false) { [weak self] in
@@ -511,8 +721,9 @@ final class KeyboardViewController: UIInputViewController {
             row.addArrangedSubview(globeBtn)
         }
 
-        let spaceBtn = makeSpaceKey(title: inputLang.spaceTitle)
-        row.addArrangedSubview(spaceBtn)
+        let sBtn = makeSpaceKey(title: inputLang.spaceTitle)
+        spaceButton = sBtn
+        row.addArrangedSubview(sBtn)
 
         let returnBtn = makeSpecialSymbolKey("return", highlighted: false) { [weak self] in
             self?.handleReturn()
@@ -525,9 +736,9 @@ final class KeyboardViewController: UIInputViewController {
 
     // MARK: - Key Builders
 
-    private func makeLetterKey(_ title: String) -> UIButton {
+    private func makeLetterKey(base: String, isLetter: Bool) -> UIButton {
         let btn = UIButton(type: .custom)
-        btn.setTitle(title, for: .normal)
+        btn.setTitle(base, for: .normal)
         btn.titleLabel?.font = UIFont.systemFont(ofSize: 22, weight: .regular)
         btn.setTitleColor(.label, for: .normal)
         btn.backgroundColor = letterKeyBg
@@ -545,7 +756,8 @@ final class KeyboardViewController: UIInputViewController {
         }, for: [.touchUpOutside, .touchCancel, .touchDragExit])
         btn.addAction(UIAction { [weak self, weak btn] _ in
             btn?.backgroundColor = self?.letterKeyBg
-            self?.handleCharacterInput(title)
+            let currentTitle = btn?.title(for: .normal) ?? base
+            self?.handleCharacterInput(currentTitle, isLetter: isLetter)
         }, for: .touchUpInside)
 
         return btn
@@ -592,18 +804,18 @@ final class KeyboardViewController: UIInputViewController {
         let cfg = UIImage.SymbolConfiguration(pointSize: 17, weight: .medium)
         btn.setImage(UIImage(systemName: symbol, withConfiguration: cfg), for: .normal)
         btn.tintColor = highlighted ? .black : .label
-        btn.backgroundColor = highlighted ? activeShiftBg : specialKeyBg
+        btn.backgroundColor = highlighted ? .white : specialKeyBg
         btn.layer.cornerRadius = 8.5
         btn.addAction(UIAction { _ in action() }, for: .touchUpInside)
         return btn
     }
 
-    // MARK: - Input Handling (English + Vietnamese Telex)
+    // MARK: - Input Handling
 
-    private func handleCharacterInput(_ key: String) {
-        haptic.impactOccurred()
+    private func handleCharacterInput(_ key: String, isLetter: Bool) {
+        triggerHaptic()
 
-        if inputLang == .vietnamese && !isNumbersMode {
+        if inputLang == .vietnamese && isLetter {
             let word = currentWordBeforeCursor()
             if let result = VietnameseTelex.process(word: word, key: key) {
                 for _ in 0..<result.deleteCount {
@@ -612,16 +824,16 @@ final class KeyboardViewController: UIInputViewController {
                 textDocumentProxy.insertText(result.replacement)
                 if isShifted && !isCapsLocked {
                     isShifted = false
-                    rebuildKeyRows()
+                    updateShiftVisuals()
                 }
                 return
             }
         }
 
         textDocumentProxy.insertText(key)
-        if isShifted && !isCapsLocked && !isNumbersMode {
+        if isShifted && !isCapsLocked && isLetter {
             isShifted = false
-            rebuildKeyRows()
+            updateShiftVisuals()
         }
         if key == "." || key == "!" || key == "?" {
             runInstantOfflineCheck()
@@ -630,12 +842,12 @@ final class KeyboardViewController: UIInputViewController {
     }
 
     private func handleSpace() {
-        haptic.impactOccurred()
+        triggerHaptic()
         let now = Date().timeIntervalSince1970
         let before = textDocumentProxy.documentContextBeforeInput ?? ""
 
-        // Double-tap Space -> smart period `. `
-        if now - lastSpaceTapTime < 0.32,
+        if SettingsStore.shared.doubleSpacePeriod,
+           now - lastSpaceTapTime < 0.32,
            before.hasSuffix(" "),
            let prevChar = before.dropLast().last,
            prevChar.isLetter || prevChar.isNumber {
@@ -653,16 +865,16 @@ final class KeyboardViewController: UIInputViewController {
     }
 
     private func handleReturn() {
-        haptic.impactOccurred()
+        triggerHaptic()
         textDocumentProxy.insertText("\n")
-        if !isCapsLocked {
+        if !isCapsLocked && SettingsStore.shared.autoCapEnabled {
             isShifted = true
-            rebuildKeyRows()
+            updateShiftVisuals()
         }
     }
 
     private func handleShiftTap() {
-        haptic.impactOccurred()
+        triggerHaptic()
         let now = Date().timeIntervalSince1970
         if isCapsLocked {
             isCapsLocked = false
@@ -673,11 +885,11 @@ final class KeyboardViewController: UIInputViewController {
             isShifted.toggle()
         }
         lastShiftTapTime = now
-        rebuildKeyRows()
+        updateShiftVisuals()
     }
 
     private func handleBackspace() {
-        haptic.impactOccurred()
+        triggerHaptic()
         textDocumentProxy.deleteBackward()
         updateAutoShift()
     }
@@ -686,13 +898,13 @@ final class KeyboardViewController: UIInputViewController {
         switch gesture.state {
         case .began:
             stopBackspaceRepeat()
-            backspaceTimer = Timer.scheduledTimer(withTimeInterval: 0.085, repeats: true) { [weak self] _ in
+            backspaceTimer = Timer.scheduledTimer(withTimeInterval: 0.08, repeats: true) { [weak self] _ in
                 self?.textDocumentProxy.deleteBackward()
             }
         case .ended, .cancelled, .failed:
             stopBackspaceRepeat()
             updateAutoShift()
-            runInstantOfflineCheck()
+            scheduleOfflineCheck()
         default:
             break
         }
@@ -704,7 +916,7 @@ final class KeyboardViewController: UIInputViewController {
     }
 
     private func updateAutoShift() {
-        guard !isCapsLocked, !isNumbersMode else { return }
+        guard SettingsStore.shared.autoCapEnabled, !isCapsLocked, !isNumbersMode else { return }
         let before = textDocumentProxy.documentContextBeforeInput ?? ""
         let trimmed = before.trimmingCharacters(in: .whitespaces)
         let shouldShift = trimmed.isEmpty
@@ -714,7 +926,7 @@ final class KeyboardViewController: UIInputViewController {
             || before.hasSuffix("\n")
         if shouldShift != isShifted {
             isShifted = shouldShift
-            rebuildKeyRows()
+            updateShiftVisuals()
         }
     }
 }

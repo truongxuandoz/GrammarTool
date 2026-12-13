@@ -41,6 +41,7 @@ public final class SettingsStore {
         static let shortcutsEnabled = "kb_shortcuts_enabled"
         static let textShortcuts = "kb_text_shortcuts"
         static let ignoredWords = "kb_ignored_words"
+        static let recentEmojis = "kb_recent_emojis"
         static let fixesCount = "stats_fixes_count"
         static let updatedAt = "sync_updated_at"
     }
@@ -200,6 +201,20 @@ public final class SettingsStore {
     public var ignoredWords: [String] {
         get { defaults.stringArray(forKey: Keys.ignoredWords) ?? [] }
         set { defaults.set(newValue, forKey: Keys.ignoredWords) }
+    }
+
+    public var recentEmojis: [String] {
+        get { defaults.stringArray(forKey: Keys.recentEmojis) ?? ["😂", "❤️", "👍", "🙏", "🔥", "😊", "😭", "🥰", "😍", "✨", "🎉", "👌"] }
+        set { defaults.set(newValue, forKey: Keys.recentEmojis) }
+    }
+
+    public func recordRecentEmoji(_ emoji: String) {
+        var list = recentEmojis.filter { $0 != emoji }
+        list.insert(emoji, at: 0)
+        if list.count > 32 {
+            list = Array(list.prefix(32))
+        }
+        recentEmojis = list
     }
 
     public var fixesCount: Int {

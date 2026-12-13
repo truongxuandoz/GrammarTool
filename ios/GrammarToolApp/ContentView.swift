@@ -480,6 +480,20 @@ struct KeyboardSettingsView: View {
     var body: some View {
         NavigationStack {
             Form {
+                Section {
+                    HStack(alignment: .top, spacing: 10) {
+                        Circle()
+                            .fill(SettingsStore.shared.isAppGroupAvailable ? brandGreen : Color.orange)
+                            .frame(width: 8, height: 8)
+                            .padding(.top, 5)
+                        Text(SettingsStore.shared.isAppGroupAvailable
+                             ? "Đã bật đồng bộ trực tiếp với bàn phím."
+                             : "Bản cài sideload chưa chia sẻ App Group. Hãy bấm biểu tượng thanh trượt ngay trên thanh công cụ bàn phím để bật/tắt trực tiếp.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+
                 Section("Trải nghiệm gõ") {
                     Toggle("Rung phản hồi (Haptic)", isOn: $haptic)
                         .onChange(of: haptic) { SettingsStore.shared.hapticEnabled = $0 }

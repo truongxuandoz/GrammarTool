@@ -32,6 +32,8 @@ final class KeyboardViewController: UIInputViewController {
     private var isNumbersMode = false
     private var inputLang: InputLanguage = .english
     private var isProgrammaticEdit = false
+    private var appliedKeyboardSize = ""
+    private var appliedDefaultLang = ""
 
     private var offlineDebounceItem: DispatchWorkItem?
     private var aiDebounceItem: DispatchWorkItem?
@@ -74,7 +76,9 @@ final class KeyboardViewController: UIInputViewController {
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        inputLang = InputLanguage(rawValue: SettingsStore.shared.defaultInputLang) ?? .english
+        appliedDefaultLang = SettingsStore.shared.defaultInputLang
+        appliedKeyboardSize = SettingsStore.shared.keyboardSize
+        inputLang = InputLanguage(rawValue: appliedDefaultLang) ?? .english
         isShifted = SettingsStore.shared.autoCapEnabled
         if SettingsStore.shared.hapticEnabled {
             haptic.prepare()
@@ -82,6 +86,39 @@ final class KeyboardViewController: UIInputViewController {
         setupLayout()
         renderToolbarDefault(status: nil)
         rebuildKeyRows()
+    }
+
+    override func viewWillAppear(_ animated: Bool) {
+        super.viewWillAppear(animated)
+        syncSettingsFromStore()
+    }
+
+    private func syncSettingsFromStore() {
+        SettingsStore.shared.syncNow()
+        let store = SettingsStore.shared
+
+        if store.hapticEnabled {
+            haptic.prepare()
+        }
+
+        if store.defaultInputLang != appliedDefaultLang {
+            appliedDefaultLang = store.defaultInputLang
+            inputLang = InputLanguage(rawValue: appliedDefaultLang) ?? .english
+            langButton?.setTitle(inputLang.rawValue, for: .normal)
+            spaceButton?.setTitle(inputLang.spaceTitle, for: .normal)
+        }
+
+        if !store.autoCapEnabled && !isCapsLocked {
+            isShifted = false
+            updateShiftVisuals()
+        } else if store.autoCapEnabled {
+            updateAutoShift()
+        }
+
+        if store.keyboardSize != appliedKeyboardSize {
+            appliedKeyboardSize = store.keyboardSize
+            rebuildKeyRows()
+        }
     }
 
     override func viewWillDisappear(_ animated: Bool) {
@@ -205,6 +242,11 @@ final class KeyboardViewController: UIInputViewController {
             self?.runRewrite(tone: "vietlish")
         })
 
+        toolbarStack.addArrangedSubview(makeToolbarPill(title: "", symbol: "slider.horizontal.3", style: .subtle) { [weak self] in
+            self?.triggerHaptic()
+            self?.renderQuickSettingsToolbar()
+        })
+
         if let status, !status.isEmpty {
             let lbl = UILabel()
             lbl.text = status
@@ -230,6 +272,94 @@ final class KeyboardViewController: UIInputViewController {
                 self?.runRewrite(tone: tone)
             })
         }
+
+        toolbarStack.addArrangedSubview(makeToolbarPill(title: "×", symbol: nil, style: .subtle) { [weak self] in
+            self?.renderToolbarDefault(status: nil)
+        })
+    }
+
+    private func renderQuickSettingsToolbar() {
+        clearToolbar()
+        let store = SettingsStore.shared
+
+        toolbarStack.addArrangedSubview(makeToolbarPill(
+            title: "Rung",
+            symbol: nil,
+            style: store.hapticEnabled ? .primary : .subtle
+        ) { [weak self] in
+            store.hapticEnabled.toggle()
+            store.syncNow()
+            if store.hapticEnabled {
+                self?.haptic.prepare()
+                self?.haptic.impactOccurred()
+            }
+            self?.renderQuickSettingsToolbar()
+        })
+
+        toolbarStack.addArrangedSubview(makeToolbarPill(
+            title: "Hoa",
+            symbol: nil,
+            style: store.autoCapEnabled ? .primary : .subtle
+        ) { [weak self] in
+            store.autoCapEnabled.toggle()
+            store.syncNow()
+            self?.triggerHaptic()
+            if !store.autoCapEnabled {
+                self?.isShifted = false
+                self?.isCapsLocked = false
+                self?.updateShiftVisuals()
+            } else {
+                self?.updateAutoShift()
+            }
+            self?.renderQuickSettingsToolbar()
+        })
+
+        toolbarStack.addArrangedSubview(makeToolbarPill(
+            title: "Chấm",
+            symbol: nil,
+            style: store.doubleSpacePeriod ? .primary : .subtle
+        ) { [weak self] in
+            store.doubleSpacePeriod.toggle()
+            store.syncNow()
+            self?.triggerHaptic()
+            self?.renderQuickSettingsToolbar()
+        })
+
+        toolbarStack.addArrangedSubview(makeToolbarPill(
+            title: "Auto",
+            symbol: nil,
+            style: store.autoCheckEnabled ? .primary : .subtle
+        ) { [weak self] in
+            store.autoCheckEnabled.toggle()
+            store.syncNow()
+            self?.triggerHaptic()
+            self?.renderQuickSettingsToolbar()
+        })
+
+        let sizeLabel: String
+        switch store.keyboardSize {
+        case "compact": sizeLabel = "S"
+        case "large": sizeLabel = "L"
+        default: sizeLabel = "M"
+        }
+        toolbarStack.addArrangedSubview(makeToolbarPill(
+            title: sizeLabel,
+            symbol: nil,
+            style: .subtle
+        ) { [weak self] in
+            let next: String
+            switch store.keyboardSize {
+            case "compact": next = "standard"
+            case "standard": next = "large"
+            default: next = "compact"
+            }
+            store.keyboardSize = next
+            store.syncNow()
+            self?.appliedKeyboardSize = next
+            self?.triggerHaptic()
+            self?.rebuildKeyRows()
+            self?.renderQuickSettingsToolbar()
+        })
 
         toolbarStack.addArrangedSubview(makeToolbarPill(title: "×", symbol: nil, style: .subtle) { [weak self] in
             self?.renderToolbarDefault(status: nil)
@@ -289,12 +419,14 @@ final class KeyboardViewController: UIInputViewController {
 
     private func makeToolbarPill(title: String, symbol: String?, style: PillStyle, action: @escaping () -> Void) -> UIButton {
         var config = UIButton.Configuration.filled()
-        config.title = title
+        if !title.isEmpty {
+            config.title = title
+        }
         if let symbol {
             config.image = UIImage(systemName: symbol, withConfiguration: UIImage.SymbolConfiguration(pointSize: 11, weight: .semibold))
-            config.imagePadding = 4
+            config.imagePadding = title.isEmpty ? 0 : 4
         }
-        config.contentInsets = NSDirectionalEdgeInsets(top: 5, leading: 10, bottom: 5, trailing: 10)
+        config.contentInsets = NSDirectionalEdgeInsets(top: 5, leading: title.isEmpty ? 8 : 9, bottom: 5, trailing: title.isEmpty ? 8 : 9)
         config.cornerStyle = .capsule
         config.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { incoming in
             var out = incoming
@@ -711,6 +843,9 @@ final class KeyboardViewController: UIInputViewController {
         let lBtn = makeSpecialTextKey(inputLang.rawValue) { [weak self] in
             guard let self else { return }
             self.inputLang = (self.inputLang == .english) ? .vietnamese : .english
+            SettingsStore.shared.defaultInputLang = self.inputLang.rawValue
+            SettingsStore.shared.syncNow()
+            self.appliedDefaultLang = self.inputLang.rawValue
             self.triggerHaptic()
             self.langButton?.setTitle(self.inputLang.rawValue, for: .normal)
             self.spaceButton?.setTitle(self.inputLang.spaceTitle, for: .normal)

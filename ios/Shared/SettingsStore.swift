@@ -21,13 +21,21 @@ public final class SettingsStore {
     }
 
     private let defaults: UserDefaults
+    public let isAppGroupAvailable: Bool
 
     private init() {
-        if let groupDefaults = UserDefaults(suiteName: Self.appGroupId) {
+        let hasGroupContainer = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: Self.appGroupId) != nil
+        if hasGroupContainer, let groupDefaults = UserDefaults(suiteName: Self.appGroupId) {
             self.defaults = groupDefaults
+            self.isAppGroupAvailable = true
         } else {
             self.defaults = UserDefaults.standard
+            self.isAppGroupAvailable = false
         }
+    }
+
+    public func syncNow() {
+        defaults.synchronize()
     }
 
     public var baseUrl: String {

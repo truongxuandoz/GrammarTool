@@ -25,6 +25,7 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.grammartool.ios
         INFOPLIST_FILE: GrammarToolApp/Info.plist
+        CODE_SIGN_ENTITLEMENTS: GrammarToolApp/GrammarTool.entitlements
         ASSETCATALOG_COMPILER_APPICON_NAME: ""
     dependencies:
       - target: GrammarKeyboard
@@ -40,6 +41,7 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.grammartool.ios.keyboard
         INFOPLIST_FILE: GrammarKeyboard/Info.plist
+        CODE_SIGN_ENTITLEMENTS: GrammarKeyboard/GrammarKeyboard.entitlements
         SKIP_INSTALL: YES
         APPLICATION_EXTENSION_API_ONLY: YES
 

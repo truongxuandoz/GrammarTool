@@ -24,6 +24,7 @@ final class KeyboardViewController: UIInputViewController {
         case symbols
         case emoji
         case quickSettings
+        case suggestions
     }
 
     private let offlineChecker = OfflineGrammarChecker()
@@ -86,11 +87,46 @@ final class KeyboardViewController: UIInputViewController {
         return picker
     }()
 
+    private lazy var suggestionsPanel: SuggestionsPanelView = {
+        let panel = SuggestionsPanelView()
+        panel.translatesAutoresizingMaskIntoConstraints = false
+        panel.onApply = { [weak self] item in
+            self?.applySuggestion(item)
+        }
+        panel.onApplyAll = { [weak self] in
+            self?.applyAllSuggestions()
+        }
+        panel.onIgnore = { [weak self] item in
+            guard let self else { return }
+            self.triggerHaptic()
+            SettingsStore.shared.addIgnored(item.original)
+            self.currentSuggestions.removeAll { $0 == item }
+            self.updateStatusBadge()
+            if self.currentSuggestions.isEmpty {
+                self.currentPage = .letters
+                self.rebuildKeyRows()
+            } else {
+                self.suggestionsPanel.render(suggestions: self.currentSuggestions)
+            }
+        }
+        panel.onRecheck = { [weak self] in
+            self?.triggerHaptic()
+            self?.runManualCheck()
+        }
+        panel.onClose = { [weak self] in
+            self?.triggerHaptic()
+            self?.currentPage = .letters
+            self?.rebuildKeyRows()
+        }
+        return panel
+    }()
+
     // Cached key references for zero-allocation Shift & Language updates (120Hz smooth)
     private var letterButtons: [(button: UIButton, base: String)] = []
     private var shiftButton: UIButton?
     private var spaceButton: UIButton?
     private var toolbarLangButton: UIButton?
+    private var statusBadgeButton: UIButton?
 
     private var isShifted = true
     private var isCapsLocked = false
@@ -292,24 +328,50 @@ final class KeyboardViewController: UIInputViewController {
         btn.widthAnchor.constraint(equalToConstant: 28).isActive = true
         btn.heightAnchor.constraint(equalToConstant: 28).isActive = true
         btn.layer.cornerRadius = 14
+        applyStatusBadgeAppearance(btn, count: count)
 
+        btn.addAction(UIAction { [weak self] _ in
+            self?.handleStatusBadgeTap()
+        }, for: .touchUpInside)
+        statusBadgeButton = btn
+        return btn
+    }
+
+    private func applyStatusBadgeAppearance(_ btn: UIButton, count: Int) {
         if count > 0 {
             btn.backgroundColor = alertRed
+            btn.setImage(nil, for: .normal)
             btn.setTitle("\(min(count, 9))", for: .normal)
             btn.setTitleColor(.white, for: .normal)
             btn.titleLabel?.font = UIFont.systemFont(ofSize: 13, weight: .bold)
         } else {
             btn.backgroundColor = accentGreen
+            btn.setTitle(nil, for: .normal)
             let cfg = UIImage.SymbolConfiguration(pointSize: 12, weight: .bold)
             btn.setImage(UIImage(systemName: "checkmark", withConfiguration: cfg), for: .normal)
             btn.tintColor = .white
         }
+    }
 
-        btn.addAction(UIAction { [weak self] _ in
-            self?.triggerHaptic()
-            self?.runManualCheck()
-        }, for: .touchUpInside)
-        return btn
+    private func updateStatusBadge() {
+        if let btn = statusBadgeButton {
+            applyStatusBadgeAppearance(btn, count: currentSuggestions.count)
+        }
+    }
+
+    private func handleStatusBadgeTap() {
+        triggerHaptic()
+        composingWord = ""
+        if currentPage == .suggestions {
+            currentPage = .letters
+            rebuildKeyRows()
+            return
+        }
+        currentPage = .suggestions
+        rebuildKeyRows()
+        if currentSuggestions.isEmpty {
+            runManualCheck()
+        }
     }
 
     private func renderToolbarDefault(status: String?) {
@@ -547,10 +609,9 @@ final class KeyboardViewController: UIInputViewController {
             .check(text: text)
             .filter { !SettingsStore.shared.isIgnored($0.original) }
         currentSuggestions = issues
-        if !issues.isEmpty {
-            renderToolbarSuggestions(issues)
-        } else {
-            renderToolbarDefault(status: nil)
+        updateStatusBadge()
+        if currentPage == .suggestions {
+            suggestionsPanel.render(suggestions: issues)
         }
     }
 
@@ -576,22 +637,25 @@ final class KeyboardViewController: UIInputViewController {
     private func runManualCheck() {
         let text = currentSentenceBeforeCursor().trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else {
-            renderToolbarDefault(status: "Type text")
+            if currentPage == .suggestions {
+                suggestionsPanel.render(suggestions: [], statusOverride: "Hãy nhập câu tiếng Anh trước")
+            }
             return
         }
 
         let offline = offlineChecker
             .check(text: text)
             .filter { !SettingsStore.shared.isIgnored($0.original) }
-        if !offline.isEmpty {
-            currentSuggestions = offline
-            renderToolbarSuggestions(offline)
+        currentSuggestions = offline
+        updateStatusBadge()
+        if currentPage == .suggestions {
+            suggestionsPanel.render(suggestions: offline, statusOverride: hasFullAccess ? "Đang kiểm tra bằng AI..." : nil)
         }
 
         if hasFullAccess && !SettingsStore.shared.apiKey.isEmpty {
             runAiCheck(silentIfClean: false)
-        } else if offline.isEmpty {
-            renderToolbarDefault(status: hasFullAccess ? "Clean" : "Offline")
+        } else if currentPage == .suggestions {
+            suggestionsPanel.render(suggestions: offline, statusOverride: offline.isEmpty ? (hasFullAccess ? nil : "Chế độ Offline (chưa bật Full Access)") : nil)
         }
     }
 
@@ -599,9 +663,6 @@ final class KeyboardViewController: UIInputViewController {
         let text = currentSentenceBeforeCursor().trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return }
         lastAiCheckedText = text
-        if !silentIfClean {
-            renderToolbarDefault(status: "Checking...")
-        }
 
         activeAiTask?.cancel()
         activeAiTask = Task { [weak self] in
@@ -614,17 +675,17 @@ final class KeyboardViewController: UIInputViewController {
                     let merged = self.mergeSuggestions(offline: offline, ai: aiIssues)
                         .filter { !SettingsStore.shared.isIgnored($0.original) }
                     self.currentSuggestions = merged
-                    if merged.isEmpty {
-                        self.renderToolbarDefault(status: silentIfClean ? nil : "Clean")
-                    } else {
-                        self.renderToolbarSuggestions(merged)
+                    self.updateStatusBadge()
+                    if self.currentPage == .suggestions {
+                        self.suggestionsPanel.render(suggestions: merged)
                     }
                 }
             } catch {
                 guard !Task.isCancelled else { return }
                 await MainActor.run {
-                    if !silentIfClean {
-                        self?.renderToolbarDefault(status: "Offline")
+                    guard let self else { return }
+                    if !silentIfClean && self.currentPage == .suggestions {
+                        self.suggestionsPanel.render(suggestions: self.currentSuggestions, statusOverride: "Không kết nối được AI (dùng chế độ Offline)")
                     }
                 }
             }
@@ -712,8 +773,35 @@ final class KeyboardViewController: UIInputViewController {
         replaceTextBeforeCursor(original: before, replacement: updated)
         currentSuggestions.removeAll { $0 == item }
         SettingsStore.shared.fixesCount += 1
-        renderToolbarSuggestions(currentSuggestions)
+        updateStatusBadge()
         triggerHaptic()
+        if currentSuggestions.isEmpty {
+            currentPage = .letters
+            rebuildKeyRows()
+        } else if currentPage == .suggestions {
+            suggestionsPanel.render(suggestions: currentSuggestions)
+        }
+    }
+
+    private func applyAllSuggestions() {
+        var text = currentSentenceBeforeCursor()
+        let original = text
+        var applied = 0
+        for item in currentSuggestions {
+            if let range = text.range(of: item.original, options: .backwards) {
+                text = text.replacingCharacters(in: range, with: item.suggestion)
+                applied += 1
+            }
+        }
+        if applied > 0 {
+            replaceTextBeforeCursor(original: original, replacement: text)
+            SettingsStore.shared.fixesCount += applied
+        }
+        currentSuggestions = []
+        updateStatusBadge()
+        triggerHaptic()
+        currentPage = .letters
+        rebuildKeyRows()
     }
 
     private func replaceTextBeforeCursor(original: String, replacement: String) {
@@ -779,16 +867,20 @@ final class KeyboardViewController: UIInputViewController {
         let keyHeight = keyHeightForDevice()
         let hGap: CGFloat = isPad ? 7 : 6
 
-        if currentPage == .emoji || currentPage == .quickSettings {
+        if currentPage == .emoji || currentPage == .quickSettings || currentPage == .suggestions {
             keysStack.distribution = .fill
             let panel: UIView
-            if currentPage == .emoji {
+            switch currentPage {
+            case .emoji:
                 emojiPicker.reloadRecents()
                 panel = emojiPicker
-            } else {
+            case .quickSettings:
                 quickSettingsPanel.clearStatus()
                 quickSettingsPanel.refresh()
                 panel = quickSettingsPanel
+            default:
+                suggestionsPanel.render(suggestions: currentSuggestions)
+                panel = suggestionsPanel
             }
             keysStack.addArrangedSubview(panel)
             return
@@ -810,7 +902,7 @@ final class KeyboardViewController: UIInputViewController {
             addUniformRow(["[", "]", "{", "}", "#", "%", "^", "*", "+", "="], height: keyHeight, spacing: hGap, trackLetters: false)
             addUniformRow(["_", "\\", "|", "~", "<", ">", "€", "£", "¥", "•"], height: keyHeight, spacing: hGap, trackLetters: false)
             addThirdRow(keys: [".", ",", "?", "!", "'"], page: .symbols, height: keyHeight, spacing: hGap)
-        case .emoji, .quickSettings:
+        case .emoji, .quickSettings, .suggestions:
             break
         }
 

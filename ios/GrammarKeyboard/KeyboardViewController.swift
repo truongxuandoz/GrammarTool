@@ -1158,6 +1158,10 @@ final class KeyboardViewController: UIInputViewController {
             isShifted = false
             updateShiftVisuals()
         }
+        if currentPage == .symbols || (currentPage == .numbers && text.first?.isNumber != true) {
+            currentPage = .letters
+            rebuildKeyRows()
+        }
     }
 
     private func makeSpaceKey(title: String) -> UIButton {
@@ -1353,6 +1357,12 @@ final class KeyboardViewController: UIInputViewController {
             scheduleOfflineCheck(delay: 0.35)
             scheduleAiCheck()
         }
+
+        // Auto-return to letter keyboard after picking a special symbol
+        if currentPage == .symbols || (currentPage == .numbers && key.first?.isNumber != true) {
+            currentPage = .letters
+            rebuildKeyRows()
+        }
     }
 
     private func handleSpace() {
@@ -1401,6 +1411,11 @@ final class KeyboardViewController: UIInputViewController {
         textDocumentProxy.insertText(" ")
         isProgrammaticEdit = false
         lastSpaceTapTime = now
+
+        if currentPage == .numbers || currentPage == .symbols {
+            currentPage = .letters
+            rebuildKeyRows()
+        }
 
         if inputLang == .english {
             scheduleOfflineCheck(delay: 0.08)

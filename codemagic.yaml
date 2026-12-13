@@ -5,6 +5,8 @@ workflows:
     instance_type: mac_mini_m2
     environment:
       xcode: latest
+      groups:
+        - hermes
     scripts:
       - name: Install XcodeGen
         script: |

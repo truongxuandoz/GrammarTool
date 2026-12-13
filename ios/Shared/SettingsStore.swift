@@ -48,6 +48,8 @@ public final class SettingsStore {
 
     private let defaults: UserDefaults
     public let isAppGroupAvailable: Bool
+    public let sharedKeychainGroup: String?
+    public private(set) var isSharedKeychainAvailable: Bool = false
 
     private init() {
         let hasGroupContainer = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: Self.appGroupId) != nil
@@ -58,6 +60,60 @@ public final class SettingsStore {
             self.defaults = UserDefaults.standard
             self.isAppGroupAvailable = false
         }
+        self.sharedKeychainGroup = Self.detectTeamAccessGroup()
+        self.isSharedKeychainAvailable = Self.verifySharedKeychainAccess(group: self.sharedKeychainGroup)
+    }
+
+    private static func detectTeamAccessGroup() -> String? {
+        let baseQuery: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: "com.grammartool.team.probe",
+            kSecAttrAccount as String: "id"
+        ]
+        var fetchQuery = baseQuery
+        fetchQuery[kSecReturnAttributes as String] = true
+        fetchQuery[kSecMatchLimit as String] = kSecMatchLimitOne
+
+        var result: AnyObject?
+        var status = SecItemCopyMatching(fetchQuery as CFDictionary, &result)
+        if status == errSecItemNotFound {
+            var addQuery = baseQuery
+            addQuery[kSecValueData as String] = Data("1".utf8)
+            addQuery[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlock
+            addQuery[kSecReturnAttributes as String] = true
+            status = SecItemAdd(addQuery as CFDictionary, &result)
+        }
+        guard status == errSecSuccess,
+              let dict = result as? [String: Any],
+              let defaultGroup = dict[kSecAttrAccessGroup as String] as? String,
+              let dotIdx = defaultGroup.firstIndex(of: ".") else {
+            return nil
+        }
+        let teamPrefix = String(defaultGroup[..<dotIdx])
+        guard !teamPrefix.isEmpty else { return nil }
+        return "\(teamPrefix).com.grammartool.shared"
+    }
+
+    private static func verifySharedKeychainAccess(group: String?) -> Bool {
+        guard let group else { return false }
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: "com.grammartool.team.probe.shared",
+            kSecAttrAccount as String: "ok",
+            kSecAttrAccessGroup as String: group
+        ]
+        var check = query
+        check[kSecMatchLimit as String] = kSecMatchLimitOne
+        let status = SecItemCopyMatching(check as CFDictionary, nil)
+        if status == errSecSuccess { return true }
+        if status == errSecItemNotFound {
+            var add = query
+            add[kSecValueData as String] = Data("1".utf8)
+            add[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlock
+            let addStatus = SecItemAdd(add as CFDictionary, nil)
+            return addStatus == errSecSuccess || addStatus == errSecDuplicateItem
+        }
+        return false
     }
 
     public func syncNow() {
@@ -175,14 +231,14 @@ public final class SettingsStore {
         var map = textShortcuts
         map[k] = v
         textShortcuts = map
-        syncNow()
+        pushToKeychain()
     }
 
     public func removeShortcut(key: String) {
         var map = textShortcuts
         map.removeValue(forKey: key.lowercased())
         textShortcuts = map
-        syncNow()
+        pushToKeychain()
     }
 
     public func expandShortcut(_ word: String) -> String? {
@@ -233,6 +289,7 @@ public final class SettingsStore {
         var list = ignoredWords
         list.insert(trimmed, at: 0)
         ignoredWords = list
+        pushToKeychain()
     }
 
     public func removeIgnored(_ word: String) {
@@ -279,18 +336,21 @@ public final class SettingsStore {
         defaults.synchronize()
     }
 
-    /// Saves a snapshot into the shared Team-ID Keychain (works on wildcard KSign certs).
+    /// Saves a snapshot into the shared Team-ID Keychain (works automatically on KSign wildcard certs).
     public func pushToKeychain() {
         let snap = currentSnapshot()
         defaults.set(snap.updatedAt, forKey: Keys.updatedAt)
         defaults.synchronize()
         guard let data = try? JSONEncoder().encode(snap) else { return }
 
-        let query: [String: Any] = [
+        var query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: Self.keychainService,
             kSecAttrAccount as String: Self.keychainAccount
         ]
+        if let sharedGroup = sharedKeychainGroup {
+            query[kSecAttrAccessGroup as String] = sharedGroup
+        }
         let attributes: [String: Any] = [
             kSecValueData as String: data,
             kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlock
@@ -300,20 +360,28 @@ public final class SettingsStore {
             var addQuery = query
             addQuery[kSecValueData as String] = data
             addQuery[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlock
-            SecItemAdd(addQuery as CFDictionary, nil)
+            let addStatus = SecItemAdd(addQuery as CFDictionary, nil)
+            if addStatus == errSecSuccess {
+                isSharedKeychainAvailable = (sharedKeychainGroup != nil)
+            }
+        } else if status == errSecSuccess {
+            isSharedKeychainAvailable = (sharedKeychainGroup != nil)
         }
     }
 
     /// Pulls newer settings from Keychain if available (returns true if updated).
     @discardableResult
     public func pullFromKeychainIfNewer() -> Bool {
-        let query: [String: Any] = [
+        var query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: Self.keychainService,
             kSecAttrAccount as String: Self.keychainAccount,
             kSecReturnData as String: true,
             kSecMatchLimit as String: kSecMatchLimitOne
         ]
+        if let sharedGroup = sharedKeychainGroup {
+            query[kSecAttrAccessGroup as String] = sharedGroup
+        }
         var result: AnyObject?
         guard SecItemCopyMatching(query as CFDictionary, &result) == errSecSuccess,
               let data = result as? Data,

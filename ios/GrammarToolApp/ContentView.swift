@@ -693,13 +693,16 @@ struct KeyboardSettingsView: View {
                 Section("Đồng bộ sang bàn phím") {
                     VStack(alignment: .leading, spacing: 10) {
                         HStack(alignment: .top, spacing: 10) {
+                            let autoSyncOn = SettingsStore.shared.isAppGroupAvailable || SettingsStore.shared.isSharedKeychainAvailable
                             Circle()
-                                .fill(SettingsStore.shared.isAppGroupAvailable ? brandGreen : Color.orange)
+                                .fill(autoSyncOn ? brandGreen : Color.orange)
                                 .frame(width: 8, height: 8)
                                 .padding(.top, 5)
                             Text(SettingsStore.shared.isAppGroupAvailable
-                                 ? "Đã bật đồng bộ tự động qua App Group."
-                                 : "Bản cài KSign/sideload: sau khi chỉnh xong, bấm nút bên dưới → mở bàn phím → bấm biểu tượng thanh trượt → bấm Sync.")
+                                 ? "Đồng bộ tự động đang bật (App Group)."
+                                 : (SettingsStore.shared.isSharedKeychainAvailable
+                                    ? "Đồng bộ tự động đang bật qua Keychain (tương thích KSign)."
+                                    : "Chứng chỉ KSign chặn đồng bộ tự động — hãy bấm nút bên dưới rồi bấm Sync trong bàn phím."))
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                         }

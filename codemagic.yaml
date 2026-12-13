@@ -5,10 +5,6 @@ workflows:
     instance_type: mac_mini_m2
     environment:
       xcode: latest
-      vars:
-        # Optional: set HERMES_API_KEY in Codemagic UI -> Environment Variables to bake it into the IPA.
-        # You can also enter or change the API key directly inside the GrammarTool iOS app.
-        HERMES_API_KEY: ""
     scripts:
       - name: Install XcodeGen
         script: |
@@ -32,7 +28,7 @@ workflows:
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGN_IDENTITY="" \
             AD_HOC_CODE_SIGNING_ALLOWED=NO \
-            HERMES_API_KEY="$HERMES_API_KEY" \
+            HERMES_API_KEY="${HERMES_API_KEY:-}" \
             build
       - name: Package IPA
         script: |

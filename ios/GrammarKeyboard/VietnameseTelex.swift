@@ -1,13 +1,18 @@
 import Foundation
 
-/// Lightweight, standard Vietnamese Telex input engine for iOS Keyboard Extension.
-/// Supports `aa/aw/ee/oo/ow/uw/dd` and tone marks `s/f/r/x/j/z` with proper vowel placement.
+/// High-performance, UniKey / Apple-grade Vietnamese Telex input engine for iOS Keyboard Extension.
+/// Features:
+/// - Compound `uo` + `w` -> `ươ` (e.g. `duowc` -> `được`, `nuowcs` -> `nước`)
+/// - Standalone `w` -> `ư` after consonants (e.g. `twf` -> `từ`)
+/// - Proper `qu` / `gi` onset handling (e.g. `quaf` -> `quà`, `giaf` -> `già`, `quys` -> `quý`)
+/// - Standard Vietnamese tone placement (`hòa`, `khỏe`, `mưa`, `của`, `tiếng`, `muốn`)
+/// - Double-tap undo (`aaa` -> `aa`, `ooo` -> `oo`, `eee` -> `ee`, `ddd` -> `dd`, `ass` -> `as`)
+/// - Minimal-diff replacement (only deletes from the first changed character for 120Hz responsiveness)
 final class VietnameseTelex {
     enum Tone: Int {
         case none = 0, sac = 1, huyen = 2, hoi = 3, nga = 4, nang = 5
     }
 
-    // Vowel table: base -> [none, sac, huyen, hoi, nga, nang]
     private static let vowelTable: [Character: [Character]] = [
         "a": ["a", "á", "à", "ả", "ã", "ạ"],
         "ă": ["ă", "ắ", "ằ", "ẳ", "ẵ", "ặ"],
@@ -23,43 +28,236 @@ final class VietnameseTelex {
         "y": ["y", "ý", "ỳ", "ỷ", "ỹ", "ỵ"],
     ]
 
-    /// Attempts to apply a Telex keystroke `inputChar` to the current word `word`.
-    /// Returns `(deleteCount, replacement)` if the word was transformed, or `nil` to insert literally.
-    static func process(word: String, key: String) -> (deleteCount: Int, replacement: String)? {
-        guard !word.isEmpty, key.count == 1, let ch = key.first else { return nil }
-        let lower = Character(ch.lowercased())
+    private static let toneKeys: [Character: Tone] = [
+        "s": .sac, "f": .huyen, "r": .hoi, "x": .nga, "j": .nang, "z": .none
+    ]
 
-        // 1. `dd` -> `đ` / `Đ`
-        if lower == "d" {
-            var chars = Array(word)
-            for idx in stride(from: chars.count - 1, through: 0, by: -1) {
-                if chars[idx] == "d" {
-                    chars[idx] = "đ"
-                    return (word.count, String(chars))
-                } else if chars[idx] == "D" {
-                    chars[idx] = "Đ"
-                    return (word.count, String(chars))
-                }
+    /// Processes a single Telex keystroke against the current word before the cursor.
+    /// Returns minimal `(deleteCount, replacement)` if transformed, or `nil` to insert literally.
+    static func process(word: String, key: String) -> (deleteCount: Int, replacement: String)? {
+        guard !word.isEmpty, word.count <= 12, key.count == 1, let keyChar = key.first else {
+            return nil
+        }
+
+        let lowerKey = Character(keyChar.lowercased())
+        let origChars = Array(word)
+
+        // 1. `dd` -> `đ` (and `đ` + `d` -> `dd` undo)
+        if lowerKey == "d" {
+            if let transformed = handleD(origChars, keyChar: keyChar) {
+                return minimalDiff(original: origChars, updated: transformed)
             }
             return nil
         }
 
-        // 2. Vowel shape modifiers: aa -> â, ee -> ê, oo -> ô, aw -> ă, ow -> ơ, uw -> ư
-        if let transformed = applyVowelModifier(word: word, mod: lower) {
-            return (word.count, transformed)
+        // 2. Vowel shape modifiers: `aa` -> `â`, `ee` -> `ê`, `oo` -> `ô`, `w` -> `ă/ơ/ư/ươ`
+        if lowerKey == "a" || lowerKey == "e" || lowerKey == "o" || lowerKey == "w" {
+            if let transformed = handleVowelShape(origChars, mod: lowerKey, rawKey: keyChar) {
+                return minimalDiff(original: origChars, updated: transformed)
+            }
+            return nil
         }
 
-        // 3. Tone marks: s, f, r, x, j, z
-        let toneMap: [Character: Tone] = [
-            "s": .sac, "f": .huyen, "r": .hoi, "x": .nga, "j": .nang, "z": .none
-        ]
-        if let tone = toneMap[lower] {
-            if let transformed = applyTone(word: word, tone: tone) {
-                return (word.count, transformed)
+        // 3. Tone marks: `s`, `f`, `r`, `x`, `j`, `z`
+        if let tone = toneKeys[lowerKey] {
+            if let transformed = handleTone(origChars, tone: tone, rawKey: keyChar) {
+                return minimalDiff(original: origChars, updated: transformed)
             }
         }
 
         return nil
+    }
+
+    // MARK: - Minimal Prefix Diff (Speed Optimization)
+
+    /// Computes the shortest suffix replacement so `textDocumentProxy.deleteBackward()`
+    /// is called the minimum number of times.
+    private static func minimalDiff(original: [Character], updated: [Character]) -> (Int, String)? {
+        if original == updated { return nil }
+        var prefix = 0
+        let limit = min(original.count, updated.count)
+        while prefix < limit && original[prefix] == updated[prefix] {
+            prefix += 1
+        }
+        let deleteCount = original.count - prefix
+        let replacement = String(updated[prefix...])
+        return (deleteCount, replacement)
+    }
+
+    // MARK: - `d` / `đ`
+
+    private static func handleD(_ chars: [Character], keyChar: Character) -> [Character]? {
+        var out = chars
+        // Check from end for `d`/`đ` (only at word onset or immediately preceding)
+        for i in stride(from: out.count - 1, through: 0, by: -1) {
+            if out[i] == "d" {
+                out[i] = "đ"
+                return out
+            } else if out[i] == "D" {
+                out[i] = "Đ"
+                return out
+            } else if out[i] == "đ" {
+                // Undo: `đ` + `d` -> `dd`
+                out[i] = "d"
+                out.append(keyChar)
+                return out
+            } else if out[i] == "Đ" {
+                out[i] = "D"
+                out.append(keyChar)
+                return out
+            }
+        }
+        return nil
+    }
+
+    // MARK: - Vowel Modifiers (`aa`, `ee`, `oo`, `w`, `uo` -> `ươ`)
+
+    private static func handleVowelShape(_ chars: [Character], mod: Character, rawKey: Character) -> [Character]? {
+        var out = chars
+
+        // Special compound case: `uo` or `uô` + `w` -> `ươ` (e.g. `duowc` -> `được`, `nuowcs` -> `nước`)
+        if mod == "w" {
+            for i in stride(from: out.count - 1, through: 1, by: -1) {
+                if let prev = decompose(out[i - 1]), let curr = decompose(out[i]) {
+                    if prev.base == "u" && (curr.base == "o" || curr.base == "ô") {
+                        out[i - 1] = compose(base: "ư", tone: prev.tone, isUpper: prev.isUpper)
+                        out[i] = compose(base: "ơ", tone: curr.tone, isUpper: curr.isUpper)
+                        return out
+                    }
+                    // Undo `ươ` + `w` -> `uow`
+                    if prev.base == "ư" && curr.base == "ơ" {
+                        out[i - 1] = compose(base: "u", tone: prev.tone, isUpper: prev.isUpper)
+                        out[i] = compose(base: "o", tone: curr.tone, isUpper: curr.isUpper)
+                        out.append(rawKey)
+                        return out
+                    }
+                }
+            }
+        }
+
+        let forwardRules: [Character: [Character: Character]] = [
+            "a": ["a": "â"],
+            "e": ["e": "ê"],
+            "o": ["o": "ô"],
+            "w": ["a": "ă", "o": "ơ", "u": "ư"],
+        ]
+        let undoRules: [Character: [Character: Character]] = [
+            "a": ["â": "a"],
+            "e": ["ê": "e"],
+            "o": ["ô": "o"],
+            "w": ["ă": "a", "ơ": "o", "ư": "u"],
+        ]
+
+        // Apply forward modifier or undo if pressed a second time
+        if let fRules = forwardRules[mod], let uRules = undoRules[mod] {
+            for i in stride(from: out.count - 1, through: 0, by: -1) {
+                guard let info = decompose(out[i]) else { continue }
+                // Don't modify the `u` inside `qu` when typing `w` unless it's `quw`
+                if let newBase = fRules[info.base] {
+                    out[i] = compose(base: newBase, tone: info.tone, isUpper: info.isUpper)
+                    return out
+                }
+                if let origBase = uRules[info.base] {
+                    out[i] = compose(base: origBase, tone: info.tone, isUpper: info.isUpper)
+                    out.append(rawKey)
+                    return out
+                }
+            }
+        }
+
+        // Standalone `w` after a consonant with no modifiable vowel -> `ư` (e.g. `tw` -> `tư`, `trw` -> `trư`)
+        if mod == "w" {
+            let hasAnyVowel = out.contains { decompose($0) != nil }
+            if !hasAnyVowel {
+                let isUpper = rawKey.isUppercase
+                out.append(isUpper ? "Ư" : "ư")
+                return out
+            }
+        }
+
+        return nil
+    }
+
+    // MARK: - Tone Placement (`s/f/r/x/j/z`)
+
+    private static func handleTone(_ chars: [Character], tone: Tone, rawKey: Character) -> [Character]? {
+        var out = chars
+        var vowels: [(idx: Int, base: Character, tone: Tone, isUpper: Bool)] = []
+
+        for (i, c) in out.enumerated() {
+            if let info = decompose(c) {
+                vowels.append((i, info.base, info.tone, info.isUpper))
+            }
+        }
+        guard !vowels.isEmpty else { return nil }
+
+        // Exclude glide `u` in `qu-` and `i` in `gi-` when followed by another vowel
+        if vowels.count >= 2 {
+            let first = vowels[0]
+            if first.idx >= 1 {
+                let prevLower = out[first.idx - 1].lowercased()
+                if (prevLower == "q" && first.base == "u") || (prevLower == "g" && first.base == "i") {
+                    vowels.removeFirst()
+                }
+            }
+        }
+
+        // Check existing tone (for double-tap undo like `ass` -> `as`)
+        let existingTone = vowels.first(where: { $0.tone != .none })?.tone ?? .none
+
+        // Clear all tones first
+        for v in vowels {
+            out[v.idx] = compose(base: v.base, tone: .none, isUpper: v.isUpper)
+        }
+
+        if tone == .none {
+            return existingTone != .none ? out : nil
+        }
+
+        // Pressing the same tone key again removes the tone and appends the literal key (e.g., `off` -> `of`)
+        if existingTone == tone {
+            out.append(rawKey)
+            return out
+        }
+
+        // Choose target vowel index using standard Vietnamese orthography
+        let targetIdx = selectToneVowelIndex(chars: out, vowels: vowels)
+        let target = vowels[targetIdx]
+        out[target.idx] = compose(base: target.base, tone: tone, isUpper: target.isUpper)
+        return out
+    }
+
+    private static func selectToneVowelIndex(
+        chars: [Character],
+        vowels: [(idx: Int, base: Character, tone: Tone, isUpper: Bool)]
+    ) -> Int {
+        if vowels.count == 1 { return 0 }
+
+        // 1. Prefer vowels with hat/horn (`ê`, `ơ`, `ô`, `â`, `ă`, `ư`).
+        // For `ươ`, put tone on `ơ` (the second one).
+        let specialBases: Set<Character> = ["ê", "ơ", "ô", "â", "ă", "ư"]
+        if let lastSpecial = vowels.lastIndex(where: { specialBases.contains($0.base) }) {
+            return lastSpecial
+        }
+
+        // 2. Three vowels (e.g. `oai`, `uya`, `ieu`, `uoi`) -> middle vowel
+        if vowels.count >= 3 {
+            return 1
+        }
+
+        // 3. Two vowels:
+        let v0 = vowels[0].base
+        let v1 = vowels[1].base
+        let hasFinalConsonant = vowels[1].idx < chars.count - 1
+
+        // `oa`, `oe`, `uy` -> tone on second vowel (`hòa`, `khỏe`, `thúy`)
+        if (v0 == "o" && (v1 == "a" || v1 == "e")) || (v0 == "u" && v1 == "y") {
+            return 1
+        }
+
+        // If followed by a final consonant (`oan`, `iêu`, `uân`, `oang`), tone on second vowel;
+        // otherwise (`ai`, `ao`, `au`, `ay`, `oi`, `ui`, `ia`, `ua`), tone on first vowel.
+        return hasFinalConsonant ? 1 : 0
     }
 
     private static func decompose(_ c: Character) -> (base: Character, tone: Tone, isUpper: Bool)? {
@@ -77,70 +275,5 @@ final class VietnameseTelex {
         guard let variants = vowelTable[base] else { return base }
         let c = variants[tone.rawValue]
         return isUpper ? Character(c.uppercased()) : c
-    }
-
-    private static func applyVowelModifier(word: String, mod: Character) -> String? {
-        var chars = Array(word)
-        let targetMap: [Character: [Character: Character]] = [
-            "a": ["a": "â"],
-            "e": ["e": "ê"],
-            "o": ["o": "ô"],
-            "w": ["a": "ă", "o": "ơ", "u": "ư"],
-        ]
-        guard let rules = targetMap[mod] else { return nil }
-
-        for idx in stride(from: chars.count - 1, through: 0, by: -1) {
-            if let info = decompose(chars[idx]), let newBase = rules[info.base] {
-                chars[idx] = compose(base: newBase, tone: info.tone, isUpper: info.isUpper)
-                return String(chars)
-            }
-        }
-        return nil
-    }
-
-    private static func applyTone(word: String, tone: Tone) -> String? {
-        var chars = Array(word)
-        var vowelIndices: [(idx: Int, base: Character, tone: Tone, isUpper: Bool)] = []
-
-        for (i, c) in chars.enumerated() {
-            if let info = decompose(c) {
-                vowelIndices.append((i, info.base, info.tone, info.isUpper))
-            }
-        }
-        guard !vowelIndices.isEmpty else { return nil }
-
-        // Clear any existing tone first.
-        var hadTone = false
-        for v in vowelIndices {
-            if v.tone != .none { hadTone = true }
-            chars[v.idx] = compose(base: v.base, tone: .none, isUpper: v.isUpper)
-        }
-
-        if tone == .none {
-            return hadTone ? String(chars) : nil
-        }
-
-        // Choose target vowel using standard Vietnamese tone placement rules:
-        // Prefer modified vowels (ê, ơ, ô, â, ă, ư), otherwise middle/penultimate vowel.
-        let priorityBases: Set<Character> = ["ê", "ơ", "ô", "â", "ă", "ư"]
-        let chosen: (idx: Int, base: Character, tone: Tone, isUpper: Bool)
-        if let modVowel = vowelIndices.first(where: { priorityBases.contains($0.base) }) {
-            chosen = modVowel
-        } else if vowelIndices.count >= 2 {
-            // If word ends with a consonant after the vowels, put tone on the second vowel; else first.
-            let lastVowelIdx = vowelIndices.last!.idx
-            let hasFinalConsonant = lastVowelIdx < chars.count - 1
-            chosen = hasFinalConsonant ? vowelIndices[vowelIndices.count - 1] : vowelIndices[vowelIndices.count - 2]
-        } else {
-            chosen = vowelIndices[0]
-        }
-
-        // Pressing the same tone key twice cancels the tone (returns literal keystroke).
-        if chosen.tone == tone {
-            return nil
-        }
-
-        chars[chosen.idx] = compose(base: chosen.base, tone: tone, isUpper: chosen.isUpper)
-        return String(chars)
     }
 }

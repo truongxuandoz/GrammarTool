@@ -31,6 +31,7 @@ final class KeyboardViewController: UIInputViewController {
     private var isCapsLocked = false
     private var isNumbersMode = false
     private var inputLang: InputLanguage = .english
+    private var isProgrammaticEdit = false
 
     private var offlineDebounceItem: DispatchWorkItem?
     private var aiDebounceItem: DispatchWorkItem?
@@ -93,9 +94,12 @@ final class KeyboardViewController: UIInputViewController {
 
     override func textDidChange(_ textInput: UITextInput?) {
         super.textDidChange(textInput)
+        if isProgrammaticEdit { return }
         updateAutoShift()
-        scheduleOfflineCheck()
-        scheduleAiCheck()
+        if inputLang == .english {
+            scheduleOfflineCheck()
+            scheduleAiCheck()
+        }
     }
 
     private func triggerHaptic() {
@@ -537,6 +541,8 @@ final class KeyboardViewController: UIInputViewController {
     }
 
     private func replaceTextBeforeCursor(original: String, replacement: String) {
+        isProgrammaticEdit = true
+        defer { isProgrammaticEdit = false }
         for _ in 0..<original.count {
             textDocumentProxy.deleteBackward()
         }
@@ -818,10 +824,12 @@ final class KeyboardViewController: UIInputViewController {
         if inputLang == .vietnamese && isLetter {
             let word = currentWordBeforeCursor()
             if let result = VietnameseTelex.process(word: word, key: key) {
+                isProgrammaticEdit = true
                 for _ in 0..<result.deleteCount {
                     textDocumentProxy.deleteBackward()
                 }
                 textDocumentProxy.insertText(result.replacement)
+                isProgrammaticEdit = false
                 if isShifted && !isCapsLocked {
                     isShifted = false
                     updateShiftVisuals()

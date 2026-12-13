@@ -16,7 +16,9 @@ final class KeyboardViewController: UIInputViewController {
     private let rootStack = UIStackView()
     private let toolbarContainer = UIView()
     private let toolbarStack = UIStackView()
+    private let touchSurface = KeyboardTouchSurfaceView()
     private let keysStack = UIStackView()
+    private var builtKeyTargets: [KeyboardTouchSurfaceView.KeyTarget] = []
 
     private enum KeyboardPage {
         case letters
@@ -139,6 +141,7 @@ final class KeyboardViewController: UIInputViewController {
     private var appliedKeyboardSize = ""
     private var appliedDefaultLang = ""
     private var composingWord = ""
+    private var needsProxySeed = true
     private var lastKeyInputTime: TimeInterval = 0
 
     private var offlineDebounceItem: DispatchWorkItem?
@@ -196,6 +199,8 @@ final class KeyboardViewController: UIInputViewController {
 
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
+        needsProxySeed = true
+        composingWord = ""
         syncSettingsFromStore()
         if inputLang == .english {
             scheduleOfflineCheck(delay: 0.15)
@@ -235,6 +240,8 @@ final class KeyboardViewController: UIInputViewController {
 
     override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
+        touchSurface.cancelAllTouches()
+        keyPopup.dismiss()
         stopBackspaceRepeat()
         activeAiTask?.cancel()
         offlineDebounceItem?.cancel()
@@ -248,6 +255,7 @@ final class KeyboardViewController: UIInputViewController {
         let now = Date().timeIntervalSince1970
         if now - lastKeyInputTime < 0.25 { return }
         composingWord = ""
+        needsProxySeed = true
         updateAutoShift()
         if inputLang == .english {
             scheduleOfflineCheck()
@@ -260,6 +268,7 @@ final class KeyboardViewController: UIInputViewController {
         let now = Date().timeIntervalSince1970
         if now - lastKeyInputTime >= 0.25 {
             composingWord = ""
+            needsProxySeed = true
         }
     }
 
@@ -306,15 +315,156 @@ final class KeyboardViewController: UIInputViewController {
         keysStack.axis = .vertical
         keysStack.spacing = 10
         keysStack.distribution = .fillEqually
+        keysStack.translatesAutoresizingMaskIntoConstraints = false
+
+        touchSurface.translatesAutoresizingMaskIntoConstraints = false
+        touchSurface.addSubview(keysStack)
+        NSLayoutConstraint.activate([
+            keysStack.topAnchor.constraint(equalTo: touchSurface.topAnchor),
+            keysStack.bottomAnchor.constraint(equalTo: touchSurface.bottomAnchor),
+            keysStack.leadingAnchor.constraint(equalTo: touchSurface.leadingAnchor),
+            keysStack.trailingAnchor.constraint(equalTo: touchSurface.trailingAnchor)
+        ])
+        wireTouchSurfaceCallbacks()
 
         rootStack.addArrangedSubview(toolbarContainer)
-        rootStack.addArrangedSubview(keysStack)
+        rootStack.addArrangedSubview(touchSurface)
 
         let hc = view.heightAnchor.constraint(equalToConstant: totalKeyboardHeight())
         hc.priority = UILayoutPriority(999)
         hc.isActive = true
         keyboardHeightConstraint = hc
         keysStack.spacing = rowSpacingForSize()
+    }
+
+    private func wireTouchSurfaceCallbacks() {
+        touchSurface.onCommitKey = { [weak self] target in
+            guard let self else { return }
+            switch target.kind {
+            case .character(let base, let isLetter):
+                let title = (target.view as? UIButton)?.title(for: .normal) ?? base
+                self.handleCharacterInput(title, isLetter: isLetter)
+            case .space:
+                self.handleSpace()
+            case .backspace:
+                self.handleBackspace()
+            case .shift:
+                self.handleShiftTap()
+            case .modeSwitch:
+                self.triggerHaptic()
+                self.currentPage = (self.currentPage == .letters) ? .numbers : .letters
+                self.rebuildKeyRows()
+            case .symbolsSwitch:
+                self.triggerHaptic()
+                self.currentPage = (self.currentPage == .numbers) ? .symbols : .numbers
+                self.rebuildKeyRows()
+            case .emoji:
+                self.triggerHaptic()
+                self.composingWord = ""
+                self.currentPage = .emoji
+                self.rebuildKeyRows()
+            case .returnKey:
+                self.handleReturn()
+            }
+        }
+
+        touchSurface.onPopupBegin = { [weak self] target, anchorInSurface in
+            guard let self else { return false }
+            guard case .character(let base, _) = target.kind else { return false }
+            let upper = (self.currentPage == .letters) && (self.isShifted || self.isCapsLocked)
+            guard let variants = KeyPopupView.variants(for: base, uppercased: upper) else { return false }
+            let anchorInView = self.touchSurface.convert(anchorInSurface, to: self.view)
+            self.triggerHaptic()
+            self.selectionHaptic.prepare()
+            self.keyPopup.show(variants: variants, anchorFrame: anchorInView, in: self.view)
+            return true
+        }
+
+        touchSurface.onPopupMove = { [weak self] pointInSurface in
+            guard let self else { return }
+            let pt = self.touchSurface.convert(pointInSurface, to: self.view)
+            let prev = self.keyPopup.selectedVariant()
+            self.keyPopup.updateSelection(at: pt)
+            if self.keyPopup.selectedVariant() != prev, SettingsStore.shared.hapticEnabled {
+                self.selectionHaptic.selectionChanged()
+            }
+        }
+
+        touchSurface.onPopupEnd = { [weak self] in
+            guard let self else { return }
+            if let chosen = self.keyPopup.selectedVariant() {
+                self.insertDirectVariant(chosen)
+            }
+            self.keyPopup.dismiss()
+        }
+
+        touchSurface.onPopupCancel = { [weak self] in
+            self?.keyPopup.dismiss()
+        }
+
+        touchSurface.onTrackpadBegin = { [weak self] startInSurface in
+            guard let self else { return }
+            self.isTrackpadActive = true
+            self.composingWord = ""
+            self.needsProxySeed = true
+            self.trackpadLastX = startInSurface.x
+            self.spaceButton?.backgroundColor = self.letterKeyPressedBg
+            if SettingsStore.shared.hapticEnabled {
+                UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                self.selectionHaptic.prepare()
+            }
+            UIView.animate(withDuration: 0.14) {
+                for item in self.letterButtons {
+                    item.button.alpha = 0.25
+                }
+            }
+        }
+
+        touchSurface.onTrackpadMove = { [weak self] pointInSurface in
+            guard let self else { return }
+            let dx = pointInSurface.x - self.trackpadLastX
+            let step: CGFloat = 10
+            if abs(dx) >= step {
+                let chars = Int(dx / step)
+                self.trackpadLastX += CGFloat(chars) * step
+                self.lastKeyInputTime = Date().timeIntervalSince1970
+                self.textDocumentProxy.adjustTextPosition(byCharacterOffset: chars)
+                if SettingsStore.shared.hapticEnabled {
+                    self.selectionHaptic.selectionChanged()
+                }
+            }
+        }
+
+        touchSurface.onTrackpadEnd = { [weak self] in
+            guard let self else { return }
+            self.isTrackpadActive = false
+            self.spaceButton?.backgroundColor = self.letterKeyBg
+            UIView.animate(withDuration: 0.14) {
+                for item in self.letterButtons {
+                    item.button.alpha = 1.0
+                }
+            }
+        }
+
+        touchSurface.onBackspaceRepeatTick = { [weak self] in
+            guard let self else { return }
+            self.composingWord = ""
+            self.needsProxySeed = true
+            self.lastKeyInputTime = Date().timeIntervalSince1970
+            self.isProgrammaticEdit = true
+            self.textDocumentProxy.deleteBackward()
+            self.isProgrammaticEdit = false
+        }
+
+        touchSurface.onBackspaceRepeatEnd = { [weak self] in
+            guard let self else { return }
+            self.composingWord = ""
+            self.needsProxySeed = true
+            self.updateAutoShift()
+            if self.inputLang == .english {
+                self.scheduleOfflineCheck(delay: 0.2)
+            }
+        }
     }
 
     // MARK: - Grammarly-Style Toolbar
@@ -857,6 +1007,9 @@ final class KeyboardViewController: UIInputViewController {
 
     private func rebuildKeyRows() {
         keyPopup.dismiss()
+        touchSurface.cancelAllTouches()
+        builtKeyTargets.removeAll()
+        touchSurface.passthroughGlobeButton = nil
         letterButtons.removeAll()
         shiftButton = nil
         spaceButton = nil
@@ -872,6 +1025,8 @@ final class KeyboardViewController: UIInputViewController {
         let hGap: CGFloat = isPad ? 7 : 6
 
         if currentPage == .emoji || currentPage == .quickSettings || currentPage == .suggestions {
+            touchSurface.isKeySurfaceActive = false
+            touchSurface.setKeyTargets([])
             keysStack.distribution = .fill
             let panel: UIView
             switch currentPage {
@@ -890,6 +1045,7 @@ final class KeyboardViewController: UIInputViewController {
             return
         }
 
+        touchSurface.isKeySurfaceActive = true
         keysStack.distribution = .fillEqually
 
         switch currentPage {
@@ -911,6 +1067,7 @@ final class KeyboardViewController: UIInputViewController {
         }
 
         addBottomRow(height: keyHeight, spacing: hGap, isPad: isPad)
+        touchSurface.setKeyTargets(builtKeyTargets)
     }
 
     /// Updates all letter key labels & Shift button appearance in-place (<0.05ms, zero view rebuilds).
@@ -979,21 +1136,11 @@ final class KeyboardViewController: UIInputViewController {
         let leftSpecial: UIButton
         switch page {
         case .numbers:
-            leftSpecial = makeSpecialTextKey("#+=") { [weak self] in
-                self?.triggerHaptic()
-                self?.currentPage = .symbols
-                self?.rebuildKeyRows()
-            }
+            leftSpecial = makeSpecialTextKey("#+=", kind: .symbolsSwitch)
         case .symbols:
-            leftSpecial = makeSpecialTextKey("123") { [weak self] in
-                self?.triggerHaptic()
-                self?.currentPage = .numbers
-                self?.rebuildKeyRows()
-            }
+            leftSpecial = makeSpecialTextKey("123", kind: .symbolsSwitch)
         default:
-            let btn = makeSpecialSymbolKey("shift", highlighted: false) { [weak self] in
-                self?.handleShiftTap()
-            }
+            let btn = makeSpecialSymbolKey("shift", kind: .shift)
             shiftButton = btn
             leftSpecial = btn
         }
@@ -1010,13 +1157,8 @@ final class KeyboardViewController: UIInputViewController {
             midRow.addArrangedSubview(btn)
         }
 
-        let deleteBtn = makeSpecialSymbolKey("delete.left", highlighted: false) { [weak self] in
-            self?.handleBackspace()
-        }
+        let deleteBtn = makeSpecialSymbolKey("delete.left", kind: .backspace)
         deleteBtn.widthAnchor.constraint(equalToConstant: 44).isActive = true
-        let longPress = UILongPressGestureRecognizer(target: self, action: #selector(handleBackspaceLongPress(_:)))
-        longPress.minimumPressDuration = 0.32
-        deleteBtn.addGestureRecognizer(longPress)
 
         outer.addArrangedSubview(leftSpecial)
         outer.addArrangedSubview(midRow)
@@ -1030,21 +1172,11 @@ final class KeyboardViewController: UIInputViewController {
         row.spacing = spacing
 
         let modeTitle = (currentPage == .letters) ? "123" : "ABC"
-        let modeBtn = makeSpecialTextKey(modeTitle) { [weak self] in
-            guard let self else { return }
-            self.triggerHaptic()
-            self.currentPage = (self.currentPage == .letters) ? .numbers : .letters
-            self.rebuildKeyRows()
-        }
+        let modeBtn = makeSpecialTextKey(modeTitle, kind: .modeSwitch)
         modeBtn.widthAnchor.constraint(equalToConstant: isPad ? 72 : 48).isActive = true
         row.addArrangedSubview(modeBtn)
 
-        let emojiBtn = makeSpecialSymbolKey("face.smiling", highlighted: false) { [weak self] in
-            self?.triggerHaptic()
-            self?.composingWord = ""
-            self?.currentPage = .emoji
-            self?.rebuildKeyRows()
-        }
+        let emojiBtn = makeSpecialSymbolKey("face.smiling", kind: .emoji)
         emojiBtn.widthAnchor.constraint(equalToConstant: isPad ? 58 : 44).isActive = true
         row.addArrangedSubview(emojiBtn)
 
@@ -1058,6 +1190,7 @@ final class KeyboardViewController: UIInputViewController {
             globeBtn.widthAnchor.constraint(equalToConstant: 42).isActive = true
             // Native iOS handler: tap switches keyboard, long-press shows iOS keyboard picker menu
             globeBtn.addTarget(self, action: #selector(handleInputModeList(from:with:)), for: .allTouchEvents)
+            touchSurface.passthroughGlobeButton = globeBtn
             row.addArrangedSubview(globeBtn)
         }
 
@@ -1065,21 +1198,19 @@ final class KeyboardViewController: UIInputViewController {
         spaceButton = sBtn
         row.addArrangedSubview(sBtn)
 
-        let returnBtn = makeSpecialSymbolKey("return", highlighted: false) { [weak self] in
-            self?.handleReturn()
-        }
+        let returnBtn = makeSpecialSymbolKey("return", kind: .returnKey)
         returnBtn.widthAnchor.constraint(equalToConstant: isPad ? 104 : 84).isActive = true
         row.addArrangedSubview(returnBtn)
 
         keysStack.addArrangedSubview(row)
     }
 
-    // MARK: - Key Builders
+    // MARK: - Key Builders (Pure visual keys driven by KeyboardTouchSurfaceView)
 
     private func makeLetterKey(base: String, isLetter: Bool) -> UIButton {
         let btn = UIButton(type: .custom)
+        btn.isUserInteractionEnabled = false
         btn.setTitle(base, for: .normal)
-        btn.accessibilityIdentifier = base
         btn.titleLabel?.font = UIFont.systemFont(ofSize: 22, weight: .regular)
         btn.setTitleColor(.label, for: .normal)
         btn.backgroundColor = letterKeyBg
@@ -1089,62 +1220,20 @@ final class KeyboardViewController: UIInputViewController {
         btn.layer.shadowOffset = CGSize(width: 0, height: 1)
         btn.layer.shadowRadius = 0.4
 
-        btn.addAction(UIAction { [weak self, weak btn] _ in
-            btn?.backgroundColor = self?.letterKeyPressedBg
-        }, for: .touchDown)
-        btn.addAction(UIAction { [weak self, weak btn] _ in
-            btn?.backgroundColor = self?.letterKeyBg
-        }, for: [.touchUpOutside, .touchCancel, .touchDragExit])
-        btn.addAction(UIAction { [weak self, weak btn] _ in
-            btn?.backgroundColor = self?.letterKeyBg
-            let currentTitle = btn?.title(for: .normal) ?? base
-            self?.handleCharacterInput(currentTitle, isLetter: isLetter)
-        }, for: .touchUpInside)
-
-        if KeyPopupView.variantMap[base.lowercased()] != nil {
-            let lp = UILongPressGestureRecognizer(target: self, action: #selector(handleKeyLongPress(_:)))
-            lp.minimumPressDuration = 0.28
-            lp.cancelsTouchesInView = true
-            btn.addGestureRecognizer(lp)
-        }
-
+        builtKeyTargets.append(KeyboardTouchSurfaceView.KeyTarget(
+            view: btn,
+            kind: .character(base: base, isLetter: isLetter),
+            normalBg: letterKeyBg,
+            pressedBg: letterKeyPressedBg,
+            hasVariants: KeyPopupView.variantMap[base.lowercased()] != nil
+        ))
         return btn
-    }
-
-    @objc private func handleKeyLongPress(_ gesture: UILongPressGestureRecognizer) {
-        guard let btn = gesture.view as? UIButton,
-              let base = btn.accessibilityIdentifier else { return }
-
-        switch gesture.state {
-        case .began:
-            btn.backgroundColor = letterKeyBg
-            let upper = (currentPage == .letters) && (isShifted || isCapsLocked)
-            guard let variants = KeyPopupView.variants(for: base, uppercased: upper) else { return }
-            let anchor = btn.convert(btn.bounds, to: view)
-            triggerHaptic()
-            selectionHaptic.prepare()
-            keyPopup.show(variants: variants, anchorFrame: anchor, in: view)
-        case .changed:
-            let prev = keyPopup.selectedVariant()
-            keyPopup.updateSelection(at: gesture.location(in: view))
-            if keyPopup.selectedVariant() != prev, SettingsStore.shared.hapticEnabled {
-                selectionHaptic.selectionChanged()
-            }
-        case .ended:
-            if let chosen = keyPopup.selectedVariant() {
-                insertDirectVariant(chosen)
-            }
-            keyPopup.dismiss()
-        case .cancelled, .failed:
-            keyPopup.dismiss()
-        default:
-            break
-        }
     }
 
     private func insertDirectVariant(_ text: String) {
         triggerHaptic()
         lastKeyInputTime = Date().timeIntervalSince1970
+        needsProxySeed = false
         let isLetter = text.first?.isLetter == true
         if isLetter {
             composingWord.append(text)
@@ -1166,6 +1255,7 @@ final class KeyboardViewController: UIInputViewController {
 
     private func makeSpaceKey(title: String) -> UIButton {
         let btn = UIButton(type: .custom)
+        btn.isUserInteractionEnabled = false
         btn.setTitle(title, for: .normal)
         btn.titleLabel?.font = UIFont.systemFont(ofSize: 14, weight: .regular)
         btn.setTitleColor(.secondaryLabel, for: .normal)
@@ -1176,87 +1266,51 @@ final class KeyboardViewController: UIInputViewController {
         btn.layer.shadowOffset = CGSize(width: 0, height: 1)
         btn.layer.shadowRadius = 0.4
 
-        btn.addAction(UIAction { [weak self, weak btn] _ in
-            btn?.backgroundColor = self?.letterKeyPressedBg
-        }, for: .touchDown)
-        btn.addAction(UIAction { [weak self, weak btn] _ in
-            btn?.backgroundColor = self?.letterKeyBg
-        }, for: [.touchUpOutside, .touchCancel, .touchDragExit])
-        btn.addAction(UIAction { [weak self, weak btn] _ in
-            btn?.backgroundColor = self?.letterKeyBg
-            if self?.isTrackpadActive == false {
-                self?.handleSpace()
-            }
-        }, for: .touchUpInside)
-
-        let trackpadLP = UILongPressGestureRecognizer(target: self, action: #selector(handleSpaceTrackpad(_:)))
-        trackpadLP.minimumPressDuration = 0.32
-        trackpadLP.cancelsTouchesInView = true
-        btn.addGestureRecognizer(trackpadLP)
+        builtKeyTargets.append(KeyboardTouchSurfaceView.KeyTarget(
+            view: btn,
+            kind: .space,
+            normalBg: letterKeyBg,
+            pressedBg: letterKeyPressedBg,
+            hasVariants: false
+        ))
         return btn
     }
 
-    @objc private func handleSpaceTrackpad(_ gesture: UILongPressGestureRecognizer) {
-        let loc = gesture.location(in: view)
-        switch gesture.state {
-        case .began:
-            isTrackpadActive = true
-            composingWord = ""
-            trackpadLastX = loc.x
-            spaceButton?.backgroundColor = letterKeyPressedBg
-            if SettingsStore.shared.hapticEnabled {
-                UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-                selectionHaptic.prepare()
-            }
-            UIView.animate(withDuration: 0.14) {
-                for item in self.letterButtons {
-                    item.button.alpha = 0.25
-                }
-            }
-        case .changed:
-            let dx = loc.x - trackpadLastX
-            let step: CGFloat = 10
-            if abs(dx) >= step {
-                let chars = Int(dx / step)
-                trackpadLastX += CGFloat(chars) * step
-                lastKeyInputTime = Date().timeIntervalSince1970
-                textDocumentProxy.adjustTextPosition(byCharacterOffset: chars)
-                if SettingsStore.shared.hapticEnabled {
-                    selectionHaptic.selectionChanged()
-                }
-            }
-        case .ended, .cancelled, .failed:
-            isTrackpadActive = false
-            spaceButton?.backgroundColor = letterKeyBg
-            UIView.animate(withDuration: 0.14) {
-                for item in self.letterButtons {
-                    item.button.alpha = 1.0
-                }
-            }
-        default:
-            break
-        }
-    }
-
-    private func makeSpecialTextKey(_ title: String, action: @escaping () -> Void) -> UIButton {
-        let btn = UIButton(type: .system)
+    private func makeSpecialTextKey(_ title: String, kind: KeyboardTouchSurfaceView.KeyKind) -> UIButton {
+        let btn = UIButton(type: .custom)
+        btn.isUserInteractionEnabled = false
         btn.setTitle(title, for: .normal)
         btn.titleLabel?.font = UIFont.systemFont(ofSize: 15, weight: .medium)
         btn.setTitleColor(.label, for: .normal)
         btn.backgroundColor = specialKeyBg
         btn.layer.cornerRadius = 8.5
-        btn.addAction(UIAction { _ in action() }, for: .touchUpInside)
+
+        builtKeyTargets.append(KeyboardTouchSurfaceView.KeyTarget(
+            view: btn,
+            kind: kind,
+            normalBg: specialKeyBg,
+            pressedBg: letterKeyPressedBg,
+            hasVariants: false
+        ))
         return btn
     }
 
-    private func makeSpecialSymbolKey(_ symbol: String, highlighted: Bool, action: @escaping () -> Void) -> UIButton {
-        let btn = UIButton(type: .system)
+    private func makeSpecialSymbolKey(_ symbol: String, kind: KeyboardTouchSurfaceView.KeyKind) -> UIButton {
+        let btn = UIButton(type: .custom)
+        btn.isUserInteractionEnabled = false
         let cfg = UIImage.SymbolConfiguration(pointSize: 17, weight: .medium)
         btn.setImage(UIImage(systemName: symbol, withConfiguration: cfg), for: .normal)
-        btn.tintColor = highlighted ? .black : .label
-        btn.backgroundColor = highlighted ? .white : specialKeyBg
+        btn.tintColor = .label
+        btn.backgroundColor = specialKeyBg
         btn.layer.cornerRadius = 8.5
-        btn.addAction(UIAction { _ in action() }, for: .touchUpInside)
+
+        builtKeyTargets.append(KeyboardTouchSurfaceView.KeyTarget(
+            view: btn,
+            kind: kind,
+            normalBg: specialKeyBg,
+            pressedBg: letterKeyPressedBg,
+            hasVariants: false
+        ))
         return btn
     }
 
@@ -1284,13 +1338,14 @@ final class KeyboardViewController: UIInputViewController {
         lastKeyInputTime = Date().timeIntervalSince1970
 
         if inputLang == .vietnamese && isLetter {
-            // Seed once from proxy ONLY if buffer is empty (e.g. cursor moved after an existing word)
-            if composingWord.isEmpty {
+            // Seed once from proxy ONLY after cursor moved externally (never after Space/Return -> 0ms IPC!)
+            if composingWord.isEmpty && needsProxySeed {
                 let lower = key.lowercased()
                 if "sfrxjwaeođd".contains(lower) {
                     composingWord = currentWordBeforeCursor()
                 }
             }
+            needsProxySeed = false
 
             if let result = VietnameseTelex.process(word: composingWord, key: key) {
                 if result.deleteCount <= composingWord.count {
@@ -1384,6 +1439,7 @@ final class KeyboardViewController: UIInputViewController {
 
         let hadWord = !composingWord.isEmpty
         composingWord = ""
+        needsProxySeed = false
 
         if !hadWord && SettingsStore.shared.doubleSpacePeriod && (now - lastSpaceTapTime < 0.32) {
             let before = textDocumentProxy.documentContextBeforeInput ?? ""
@@ -1428,6 +1484,7 @@ final class KeyboardViewController: UIInputViewController {
         lastKeyInputTime = Date().timeIntervalSince1970
         _ = tryExpandComposingShortcut()
         composingWord = ""
+        needsProxySeed = false
         isProgrammaticEdit = true
         textDocumentProxy.insertText("\n")
         isProgrammaticEdit = false

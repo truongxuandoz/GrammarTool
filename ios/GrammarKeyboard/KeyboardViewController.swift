@@ -97,6 +97,7 @@ final class KeyboardViewController: UIInputViewController {
 
     private func syncSettingsFromStore() {
         SettingsStore.shared.syncNow()
+        _ = SettingsStore.shared.pullFromKeychainIfNewer()
         let store = SettingsStore.shared
 
         if store.hapticEnabled {
@@ -386,9 +387,40 @@ final class KeyboardViewController: UIInputViewController {
             self?.renderQuickSettingsToolbar()
         })
 
+        toolbarStack.addArrangedSubview(makeToolbarPill(
+            title: "Sync",
+            symbol: nil,
+            style: .subtle
+        ) { [weak self] in
+            self?.runClipboardSync()
+        })
+
         toolbarStack.addArrangedSubview(makeToolbarPill(title: "×", symbol: nil, style: .subtle) { [weak self] in
             self?.renderToolbarDefault(status: nil)
         })
+    }
+
+    private func runClipboardSync() {
+        triggerHaptic()
+        if SettingsStore.shared.pullFromKeychainIfNewer() {
+            syncSettingsFromStore()
+            renderToolbarDefault(status: "Đã đồng bộ")
+            return
+        }
+        guard hasFullAccess else {
+            renderToolbarDefault(status: "Bật Full Access")
+            return
+        }
+        if let raw = UIPasteboard.general.string,
+           SettingsStore.shared.importSyncPayload(raw) {
+            if raw.hasPrefix(SettingsStore.syncPrefix) {
+                UIPasteboard.general.string = ""
+            }
+            syncSettingsFromStore()
+            renderToolbarDefault(status: "Đã đồng bộ")
+        } else {
+            renderToolbarDefault(status: "Bấm Đồng bộ trong app trước")
+        }
     }
 
     private func renderToolbarSuggestions(_ suggestions: [GrammarSuggestion]) {

@@ -1,9 +1,31 @@
 import Foundation
+import Security
 
 /// Shared settings between the main iOS app and the Keyboard Extension.
 public final class SettingsStore {
     public static let shared = SettingsStore()
     public static let appGroupId = "group.com.grammartool.ios"
+    public static let syncPrefix = "GT_SYNC_V1:"
+
+    private static let keychainService = "com.grammartool.settings.v1"
+    private static let keychainAccount = "snapshot"
+
+    public struct SettingsSnapshot: Codable {
+        public let baseUrl: String
+        public let model: String
+        public let apiKey: String
+        public let targetLang: String
+        public let autoCheckEnabled: Bool
+        public let hapticEnabled: Bool
+        public let autoCapEnabled: Bool
+        public let doubleSpacePeriod: Bool
+        public let defaultInputLang: String
+        public let keyboardSize: String
+        public let shortcutsEnabled: Bool
+        public let textShortcuts: [String: String]
+        public let ignoredWords: [String]
+        public let updatedAt: TimeInterval
+    }
 
     private enum Keys {
         static let baseUrl = "hermes_base_url"
@@ -20,6 +42,7 @@ public final class SettingsStore {
         static let textShortcuts = "kb_text_shortcuts"
         static let ignoredWords = "kb_ignored_words"
         static let fixesCount = "stats_fixes_count"
+        static let updatedAt = "sync_updated_at"
     }
 
     private let defaults: UserDefaults
@@ -199,5 +222,116 @@ public final class SettingsStore {
 
     public func removeIgnored(_ word: String) {
         ignoredWords = ignoredWords.filter { $0.lowercased() != word.lowercased() }
+        pushToKeychain()
+    }
+
+    // MARK: - Cross-Process Sync (Keychain + 1-Tap Clipboard Fallback for KSign/Sideload)
+
+    public func currentSnapshot() -> SettingsSnapshot {
+        SettingsSnapshot(
+            baseUrl: baseUrl,
+            model: model,
+            apiKey: apiKey,
+            targetLang: targetLang,
+            autoCheckEnabled: autoCheckEnabled,
+            hapticEnabled: hapticEnabled,
+            autoCapEnabled: autoCapEnabled,
+            doubleSpacePeriod: doubleSpacePeriod,
+            defaultInputLang: defaultInputLang,
+            keyboardSize: keyboardSize,
+            shortcutsEnabled: shortcutsEnabled,
+            textShortcuts: textShortcuts,
+            ignoredWords: ignoredWords,
+            updatedAt: Date().timeIntervalSince1970
+        )
+    }
+
+    private func applySnapshot(_ snap: SettingsSnapshot) {
+        if !snap.baseUrl.isEmpty { baseUrl = snap.baseUrl }
+        if !snap.model.isEmpty { model = snap.model }
+        if !snap.apiKey.isEmpty { apiKey = snap.apiKey }
+        targetLang = snap.targetLang
+        autoCheckEnabled = snap.autoCheckEnabled
+        hapticEnabled = snap.hapticEnabled
+        autoCapEnabled = snap.autoCapEnabled
+        doubleSpacePeriod = snap.doubleSpacePeriod
+        defaultInputLang = snap.defaultInputLang
+        keyboardSize = snap.keyboardSize
+        shortcutsEnabled = snap.shortcutsEnabled
+        textShortcuts = snap.textShortcuts
+        ignoredWords = snap.ignoredWords
+        defaults.set(snap.updatedAt, forKey: Keys.updatedAt)
+        defaults.synchronize()
+    }
+
+    /// Saves a snapshot into the shared Team-ID Keychain (works on wildcard KSign certs).
+    public func pushToKeychain() {
+        let snap = currentSnapshot()
+        defaults.set(snap.updatedAt, forKey: Keys.updatedAt)
+        defaults.synchronize()
+        guard let data = try? JSONEncoder().encode(snap) else { return }
+
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: Self.keychainService,
+            kSecAttrAccount as String: Self.keychainAccount
+        ]
+        let attributes: [String: Any] = [
+            kSecValueData as String: data,
+            kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlock
+        ]
+        let status = SecItemUpdate(query as CFDictionary, attributes as CFDictionary)
+        if status == errSecItemNotFound {
+            var addQuery = query
+            addQuery[kSecValueData as String] = data
+            addQuery[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlock
+            SecItemAdd(addQuery as CFDictionary, nil)
+        }
+    }
+
+    /// Pulls newer settings from Keychain if available (returns true if updated).
+    @discardableResult
+    public func pullFromKeychainIfNewer() -> Bool {
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: Self.keychainService,
+            kSecAttrAccount as String: Self.keychainAccount,
+            kSecReturnData as String: true,
+            kSecMatchLimit as String: kSecMatchLimitOne
+        ]
+        var result: AnyObject?
+        guard SecItemCopyMatching(query as CFDictionary, &result) == errSecSuccess,
+              let data = result as? Data,
+              let snap = try? JSONDecoder().decode(SettingsSnapshot.self, from: data) else {
+            return false
+        }
+        let localTs = defaults.double(forKey: Keys.updatedAt)
+        if snap.updatedAt > localTs + 0.01 {
+            applySnapshot(snap)
+            return true
+        }
+        return false
+    }
+
+    /// Encodes all settings into a compact clipboard string for 1-tap KSign sync.
+    public func exportSyncPayload() -> String {
+        pushToKeychain()
+        let snap = currentSnapshot()
+        guard let data = try? JSONEncoder().encode(snap) else { return "" }
+        return Self.syncPrefix + data.base64EncodedString()
+    }
+
+    /// Imports settings from a clipboard payload produced by `exportSyncPayload()`.
+    @discardableResult
+    public func importSyncPayload(_ raw: String) -> Bool {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.hasPrefix(Self.syncPrefix) else { return false }
+        let b64 = String(trimmed.dropFirst(Self.syncPrefix.count))
+        guard let data = Data(base64Encoded: b64),
+              let snap = try? JSONDecoder().decode(SettingsSnapshot.self, from: data) else {
+            return false
+        }
+        applySnapshot(snap)
+        return true
     }
 }

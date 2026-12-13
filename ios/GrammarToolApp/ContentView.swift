@@ -502,6 +502,7 @@ struct KeyboardSettingsView: View {
     @State private var ignoredWords = SettingsStore.shared.ignoredWords
     @State private var newWord = ""
     @State private var testText = ""
+    @State private var syncMsg = ""
 
     private var sortedShortcuts: [(key: String, value: String)] {
         shortcuts.sorted { $0.key < $1.key }.map { (key: $0.key, value: $0.value) }
@@ -511,30 +512,50 @@ struct KeyboardSettingsView: View {
         NavigationStack {
             Form {
                 Section {
-                    HStack(alignment: .top, spacing: 10) {
-                        Circle()
-                            .fill(SettingsStore.shared.isAppGroupAvailable ? brandGreen : Color.orange)
-                            .frame(width: 8, height: 8)
-                            .padding(.top, 5)
-                        Text(SettingsStore.shared.isAppGroupAvailable
-                             ? "Đã bật đồng bộ trực tiếp với bàn phím."
-                             : "Bản cài sideload chưa chia sẻ App Group. Hãy bấm biểu tượng thanh trượt ngay trên thanh công cụ bàn phím để bật/tắt trực tiếp.")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
+                    VStack(alignment: .leading, spacing: 10) {
+                        HStack(alignment: .top, spacing: 10) {
+                            Circle()
+                                .fill(SettingsStore.shared.isAppGroupAvailable ? brandGreen : Color.orange)
+                                .frame(width: 8, height: 8)
+                                .padding(.top, 5)
+                            Text(SettingsStore.shared.isAppGroupAvailable
+                                 ? "Đã bật đồng bộ tự động qua App Group."
+                                 : "Đang dùng bản cài sideload (KSign). Bấm nút bên dưới rồi bấm Sync trên bàn phím để nạp toàn bộ cài đặt, từ viết tắt và API Key.")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+
+                        Button {
+                            let payload = SettingsStore.shared.exportSyncPayload()
+                            UIPasteboard.general.string = payload
+                            syncMsg = "Đã chép gói đồng bộ. Mở bàn phím → bấm biểu tượng thanh trượt → bấm Sync."
+                        } label: {
+                            Label("Đồng bộ sang bàn phím", systemImage: "arrow.triangle.2.circlepath")
+                                .font(.subheadline.weight(.semibold))
+                                .frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .tint(brandGreen)
+
+                        if !syncMsg.isEmpty {
+                            Text(syncMsg)
+                                .font(.caption)
+                                .foregroundStyle(brandGreen)
+                        }
                     }
                 }
 
                 Section("Trải nghiệm gõ") {
                     Toggle("Rung phản hồi (Haptic)", isOn: $haptic)
-                        .onChange(of: haptic) { SettingsStore.shared.hapticEnabled = $0 }
+                        .onChange(of: haptic) { SettingsStore.shared.hapticEnabled = $0; SettingsStore.shared.pushToKeychain() }
                     Toggle("Tự viết hoa đầu câu", isOn: $autoCap)
-                        .onChange(of: autoCap) { SettingsStore.shared.autoCapEnabled = $0 }
+                        .onChange(of: autoCap) { SettingsStore.shared.autoCapEnabled = $0; SettingsStore.shared.pushToKeychain() }
                     Toggle("Nhấn đúp Space để thêm dấu chấm", isOn: $doubleSpace)
-                        .onChange(of: doubleSpace) { SettingsStore.shared.doubleSpacePeriod = $0 }
+                        .onChange(of: doubleSpace) { SettingsStore.shared.doubleSpacePeriod = $0; SettingsStore.shared.pushToKeychain() }
                     Toggle("Tự động kiểm tra sau khi ngừng gõ", isOn: $autoCheck)
-                        .onChange(of: autoCheck) { SettingsStore.shared.autoCheckEnabled = $0 }
+                        .onChange(of: autoCheck) { SettingsStore.shared.autoCheckEnabled = $0; SettingsStore.shared.pushToKeychain() }
                     Toggle("Tự động mở rộng từ viết tắt", isOn: $shortcutsEnabled)
-                        .onChange(of: shortcutsEnabled) { SettingsStore.shared.shortcutsEnabled = $0 }
+                        .onChange(of: shortcutsEnabled) { SettingsStore.shared.shortcutsEnabled = $0; SettingsStore.shared.pushToKeychain() }
                 }
 
                 Section("Ngôn ngữ & Kích thước") {
@@ -542,7 +563,7 @@ struct KeyboardSettingsView: View {
                         Text("English (QWERTY)").tag("EN")
                         Text("Tiếng Việt (Telex)").tag("VI")
                     }
-                    .onChange(of: defaultLang) { SettingsStore.shared.defaultInputLang = $0 }
+                    .onChange(of: defaultLang) { SettingsStore.shared.defaultInputLang = $0; SettingsStore.shared.pushToKeychain() }
 
                     Picker("Chiều cao phím", selection: $kbSize) {
                         Text("Gọn").tag("compact")
@@ -550,7 +571,7 @@ struct KeyboardSettingsView: View {
                         Text("Lớn").tag("large")
                     }
                     .pickerStyle(.segmented)
-                    .onChange(of: kbSize) { SettingsStore.shared.keyboardSize = $0 }
+                    .onChange(of: kbSize) { SettingsStore.shared.keyboardSize = $0; SettingsStore.shared.pushToKeychain() }
                 }
 
                 Section("Từ viết tắt (Gõ tắt)") {
@@ -670,6 +691,7 @@ struct AiSettingsView: View {
                         SettingsStore.shared.model = model
                         SettingsStore.shared.apiKey = apiKey
                         SettingsStore.shared.targetLang = targetLang
+                        SettingsStore.shared.pushToKeychain()
                         statusText = "Đã lưu cấu hình."
                     } label: {
                         Text("Lưu cấu hình")

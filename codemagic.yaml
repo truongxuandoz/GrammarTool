@@ -1,0 +1,45 @@
+workflows:
+  ios-keyboard-ipa:
+    name: GrammarTool iOS & iPadOS Keyboard (Unsigned IPA)
+    max_build_duration: 30
+    instance_type: mac_mini_m2
+    environment:
+      xcode: latest
+      vars:
+        # Optional: set HERMES_API_KEY in Codemagic UI -> Environment Variables to bake it into the IPA.
+        # You can also enter or change the API key directly inside the GrammarTool iOS app.
+        HERMES_API_KEY: ""
+    scripts:
+      - name: Install XcodeGen
+        script: |
+          if ! command -v xcodegen >/dev/null 2>&1; then
+            brew install xcodegen
+          fi
+      - name: Generate Xcode project
+        script: |
+          cd ios
+          xcodegen generate
+      - name: Build unsigned iOS & iPadOS app + Keyboard Extension
+        script: |
+          cd ios
+          xcodebuild \
+            -project GrammarTool.xcodeproj \
+            -scheme GrammarTool \
+            -configuration Release \
+            -sdk iphoneos \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            AD_HOC_CODE_SIGNING_ALLOWED=NO \
+            HERMES_API_KEY="$HERMES_API_KEY" \
+            build
+      - name: Package IPA
+        script: |
+          mkdir -p build/Payload
+          cp -R ios/build/Build/Products/Release-iphoneos/GrammarTool.app build/Payload/
+          cd build
+          zip -r GrammarTool-iOS.ipa Payload
+          ls -lh GrammarTool-iOS.ipa
+    artifacts:
+      - build/GrammarTool-iOS.ipa

@@ -1,9 +1,35 @@
 import SwiftUI
+import UIKit
 
 private let brandGreen = Color(red: 0.086, green: 0.639, blue: 0.290)
 
 private func dismissKeyboard() {
     UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+}
+
+private func openSystemSettings() {
+    guard let url = URL(string: UIApplication.openSettingsURLString) else { return }
+    UIApplication.shared.open(url, options: [:], completionHandler: nil)
+}
+
+private func isGrammarKeyboardEnabledInSystem() -> Bool {
+    guard let bundleId = Bundle.main.bundleIdentifier else { return false }
+    let kbPrefix = bundleId + "."
+    let modes = UITextInputMode.activeInputModes
+    for mode in modes {
+        let desc = mode.description
+        if desc.contains(kbPrefix) || desc.contains("GrammarKeyboard") {
+            return true
+        }
+    }
+    return false
+}
+
+private func copySyncPayloadToClipboard() -> String {
+    let payload = SettingsStore.shared.exportSyncPayload()
+    UIPasteboard.general.string = payload
+    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+    return "Đã chép gói đồng bộ — mở bàn phím → bấm biểu tượng thanh trượt → bấm Sync."
 }
 
 struct ContentView: View {
@@ -33,7 +59,7 @@ struct ContentView: View {
     }
 }
 
-// MARK: - Tab 1: Homepage & Writing Studio
+// MARK: - Tab 1: Homepage Dashboard & Writing Studio
 
 struct HomeStudioView: View {
     @State private var draft: String = "Hello team, this are an test draft. Yesterday we discussed about the timeline, and I look forward to see everyone."
@@ -42,7 +68,11 @@ struct HomeStudioView: View {
     @State private var isChecking = false
     @State private var isRewriting = false
     @State private var statusMsg = ""
+    @State private var syncBanner = ""
     @State private var fixesTotal = SettingsStore.shared.fixesCount
+    @State private var kbEnabled = isGrammarKeyboardEnabledInSystem()
+    @State private var showSetupGuide = !isGrammarKeyboardEnabledInSystem()
+    @FocusState private var isEditorFocused: Bool
 
     private var wordCount: Int {
         draft.split(whereSeparator: { $0.isWhitespace || $0.isNewline }).count
@@ -55,15 +85,96 @@ struct HomeStudioView: View {
     var body: some View {
         NavigationStack {
             ScrollView {
-                VStack(alignment: .leading, spacing: 16) {
-                    // Compact KPI header strip
+                VStack(alignment: .leading, spacing: 14) {
+                    // 1. Keyboard Status & Quick Sync Card
+                    VStack(alignment: .leading, spacing: 12) {
+                        HStack(spacing: 10) {
+                            Circle()
+                                .fill(kbEnabled ? brandGreen : Color.orange)
+                                .frame(width: 9, height: 9)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(kbEnabled ? "Bàn phím GrammarTool đã sẵn sàng" : "Chưa kích hoạt bàn phím GrammarTool")
+                                    .font(.subheadline.weight(.semibold))
+                                Text("AI: \(SettingsStore.shared.model) · \(SettingsStore.shared.textShortcuts.count) từ viết tắt")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            Button {
+                                withAnimation(.easeInOut(duration: 0.2)) {
+                                    showSetupGuide.toggle()
+                                }
+                            } label: {
+                                Text(showSetupGuide ? "Ẩn hướng dẫn" : "Hướng dẫn")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(brandGreen)
+                            }
+                        }
+
+                        if showSetupGuide {
+                            Divider()
+                            VStack(alignment: .leading, spacing: 10) {
+                                SetupStepRow(
+                                    num: "1",
+                                    title: "Thêm bàn phím GrammarTool",
+                                    detail: "Vào Cài đặt iOS → Bàn phím → Thêm bàn phím mới → chọn GrammarTool."
+                                )
+                                SetupStepRow(
+                                    num: "2",
+                                    title: "Bật Cho phép truy cập đầy đủ",
+                                    detail: "Chạm GrammarTool trong danh sách bàn phím và bật Allow Full Access để dùng AI & đồng bộ."
+                                )
+                                SetupStepRow(
+                                    num: "3",
+                                    title: "Đồng bộ cài đặt (KSign / Sideload)",
+                                    detail: "Bấm nút Đồng bộ bên dưới → mở bàn phím → bấm biểu tượng thanh trượt → bấm Sync."
+                                )
+                            }
+                        }
+
+                        HStack(spacing: 8) {
+                            Button {
+                                openSystemSettings()
+                            } label: {
+                                Label("Mở Cài đặt iOS", systemImage: "gearshape")
+                                    .font(.caption.weight(.semibold))
+                                    .frame(maxWidth: .infinity)
+                            }
+                            .buttonStyle(.bordered)
+
+                            Button {
+                                syncBanner = copySyncPayloadToClipboard()
+                            } label: {
+                                Label("Đồng bộ bàn phím", systemImage: "arrow.triangle.2.circlepath")
+                                    .font(.caption.weight(.semibold))
+                                    .frame(maxWidth: .infinity)
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .tint(brandGreen)
+                        }
+
+                        if !syncBanner.isEmpty {
+                            Text(syncBanner)
+                                .font(.caption)
+                                .foregroundStyle(brandGreen)
+                        }
+                    }
+                    .padding(14)
+                    .background(Color(.secondarySystemBackground))
+                    .clipShape(RoundedRectangle(cornerRadius: 14))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 14)
+                            .stroke(Color(.separator).opacity(0.4), lineWidth: 0.6)
+                    )
+
+                    // 2. Compact Metrics Row
                     HStack(spacing: 10) {
                         StatCard(title: "Điểm viết", value: "\(score)/100")
                         StatCard(title: "Lỗi phát hiện", value: "\(issues.count)")
                         StatCard(title: "Đã sửa", value: "\(fixesTotal)")
                     }
 
-                    // Editor Card
+                    // 3. Writing Studio Card
                     VStack(alignment: .leading, spacing: 10) {
                         HStack {
                             Text("Soạn thảo & Kiểm tra")
@@ -76,13 +187,15 @@ struct HomeStudioView: View {
                         }
 
                         TextEditor(text: $draft)
-                            .frame(minHeight: 130)
+                            .focused($isEditorFocused)
+                            .frame(minHeight: 126)
                             .padding(8)
+                            .scrollContentBackground(.hidden)
                             .background(Color(.tertiarySystemBackground))
                             .clipShape(RoundedRectangle(cornerRadius: 10))
                             .overlay(
                                 RoundedRectangle(cornerRadius: 10)
-                                    .stroke(Color(.separator), lineWidth: 0.6)
+                                    .stroke(isEditorFocused ? brandGreen.opacity(0.7) : Color(.separator), lineWidth: 0.8)
                             )
 
                         HStack(spacing: 8) {
@@ -112,7 +225,7 @@ struct HomeStudioView: View {
                     .background(Color(.secondarySystemBackground))
                     .clipShape(RoundedRectangle(cornerRadius: 14))
 
-                    // AI Rewrite Bar
+                    // 4. AI Rewrite Bar
                     VStack(alignment: .leading, spacing: 10) {
                         HStack {
                             Text("Viết lại câu bằng AI")
@@ -131,7 +244,7 @@ struct HomeStudioView: View {
                                 RewriteToneButton(title: "Ngắn gọn") { runRewrite("concise") }
                                 RewriteToneButton(title: "Lịch sự") { runRewrite("friendly") }
                                 RewriteToneButton(title: "Học thuật C1") { runRewrite("ielts") }
-                                RewriteToneButton(title: "Việt -> Anh") { runRewrite("vietlish") }
+                                RewriteToneButton(title: "Việt → Anh") { runRewrite("vietlish") }
                             }
                         }
                     }
@@ -146,7 +259,7 @@ struct HomeStudioView: View {
                             .padding(.horizontal, 4)
                     }
 
-                    // Issue Cards
+                    // 5. Issue Cards
                     if !issues.isEmpty {
                         VStack(alignment: .leading, spacing: 10) {
                             Text("Gợi ý sửa lỗi (\(issues.count))")
@@ -218,18 +331,27 @@ struct HomeStudioView: View {
                 .padding(16)
             }
             .scrollDismissesKeyboard(.interactively)
-            .onTapGesture { dismissKeyboard() }
             .navigationTitle("GrammarTool")
             .toolbar {
-                ToolbarItemGroup(placement: .keyboard) {
-                    Spacer()
-                    Button("Xong") { dismissKeyboard() }
+                if isEditorFocused {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button("Ẩn phím") {
+                            isEditorFocused = false
+                            dismissKeyboard()
+                        }
+                        .fontWeight(.semibold)
+                    }
                 }
+            }
+            .onAppear {
+                kbEnabled = isGrammarKeyboardEnabledInSystem()
+                fixesTotal = SettingsStore.shared.fixesCount
             }
         }
     }
 
     private func runCheck() {
+        isEditorFocused = false
         dismissKeyboard()
         isChecking = true
         statusMsg = ""
@@ -252,6 +374,8 @@ struct HomeStudioView: View {
     }
 
     private func runRewrite(_ tone: String) {
+        isEditorFocused = false
+        dismissKeyboard()
         let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return }
         isRewriting = true
@@ -309,6 +433,30 @@ struct HomeStudioView: View {
     }
 }
 
+private struct SetupStepRow: View {
+    let num: String
+    let title: String
+    let detail: String
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 10) {
+            Text(num)
+                .font(.caption2.weight(.bold))
+                .foregroundStyle(.white)
+                .frame(width: 20, height: 20)
+                .background(brandGreen)
+                .clipShape(Circle())
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                    .font(.caption.weight(.semibold))
+                Text(detail)
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+            }
+        }
+    }
+}
+
 private struct StatCard: View {
     let title: String
     let value: String
@@ -351,22 +499,46 @@ struct SynonymsBandView: View {
     @State private var result: BandSynonymResult?
     @State private var errorMsg = ""
     @State private var copiedWord = ""
+    @FocusState private var isInputFocused: Bool
+
+    private let quickSamples = ["important", "improve", "good", "problem", "make"]
 
     var body: some View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
-                    VStack(spacing: 10) {
-                        TextField("Nhập từ tiếng Anh (VD: important, good)...", text: $word)
+                    VStack(alignment: .leading, spacing: 10) {
+                        TextField("Nhập từ tiếng Anh (vd: important, improve)...", text: $word)
+                            .focused($isInputFocused)
                             .textInputAutocapitalization(.never)
-                            .padding(10)
+                            .submitLabel(.search)
+                            .onSubmit { analyze() }
+                            .padding(11)
                             .background(Color(.tertiarySystemBackground))
-                            .clipShape(RoundedRectangle(cornerRadius: 8))
+                            .clipShape(RoundedRectangle(cornerRadius: 10))
 
                         TextField("Ngữ cảnh câu (tùy chọn)...", text: $context)
-                            .padding(10)
+                            .focused($isInputFocused)
+                            .padding(11)
                             .background(Color(.tertiarySystemBackground))
-                            .clipShape(RoundedRectangle(cornerRadius: 8))
+                            .clipShape(RoundedRectangle(cornerRadius: 10))
+
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 6) {
+                                ForEach(quickSamples, id: \.self) { sample in
+                                    Button(sample) {
+                                        word = sample
+                                        analyze()
+                                    }
+                                    .font(.caption.weight(.medium))
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 5)
+                                    .background(Color(.tertiarySystemBackground))
+                                    .foregroundStyle(.secondary)
+                                    .clipShape(Capsule())
+                                }
+                            }
+                        }
 
                         Button {
                             analyze()
@@ -379,7 +551,7 @@ struct SynonymsBandView: View {
                         .tint(brandGreen)
                         .disabled(isLoading || word.trimmingCharacters(in: .whitespaces).isEmpty)
 
-                        Text("Mẹo: Dùng Band 5–6 cho giao tiếp hàng ngày, Band 6.5–7.5 cho email/công việc, Band 8.0+ cho IELTS/học thuật.")
+                        Text("Band 5–6 cho giao tiếp hàng ngày · Band 6.5–7.5 cho công việc · Band 8.0+ cho IELTS & học thuật.")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
@@ -408,18 +580,23 @@ struct SynonymsBandView: View {
                 .padding(16)
             }
             .scrollDismissesKeyboard(.interactively)
-            .onTapGesture { dismissKeyboard() }
             .navigationTitle("Từ đồng nghĩa")
             .toolbar {
-                ToolbarItemGroup(placement: .keyboard) {
-                    Spacer()
-                    Button("Xong") { dismissKeyboard() }
+                if isInputFocused {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button("Ẩn phím") {
+                            isInputFocused = false
+                            dismissKeyboard()
+                        }
+                        .fontWeight(.semibold)
+                    }
                 }
             }
         }
     }
 
     private func analyze() {
+        isInputFocused = false
         dismissKeyboard()
         let w = word.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !w.isEmpty else { return }
@@ -464,6 +641,7 @@ private struct BandSection: View {
                         Button(copiedWord == item.word ? "Copied" : "Copy") {
                             UIPasteboard.general.string = item.word
                             copiedWord = item.word
+                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
                         }
                         .font(.caption.weight(.semibold))
                         .buttonStyle(.bordered)
@@ -503,6 +681,7 @@ struct KeyboardSettingsView: View {
     @State private var newWord = ""
     @State private var testText = ""
     @State private var syncMsg = ""
+    @FocusState private var isFieldFocused: Bool
 
     private var sortedShortcuts: [(key: String, value: String)] {
         shortcuts.sorted { $0.key < $1.key }.map { (key: $0.key, value: $0.value) }
@@ -511,7 +690,7 @@ struct KeyboardSettingsView: View {
     var body: some View {
         NavigationStack {
             Form {
-                Section {
+                Section("Đồng bộ sang bàn phím") {
                     VStack(alignment: .leading, spacing: 10) {
                         HStack(alignment: .top, spacing: 10) {
                             Circle()
@@ -520,15 +699,13 @@ struct KeyboardSettingsView: View {
                                 .padding(.top, 5)
                             Text(SettingsStore.shared.isAppGroupAvailable
                                  ? "Đã bật đồng bộ tự động qua App Group."
-                                 : "Đang dùng bản cài sideload (KSign). Bấm nút bên dưới rồi bấm Sync trên bàn phím để nạp toàn bộ cài đặt, từ viết tắt và API Key.")
+                                 : "Bản cài KSign/sideload: sau khi chỉnh xong, bấm nút bên dưới → mở bàn phím → bấm biểu tượng thanh trượt → bấm Sync.")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                         }
 
                         Button {
-                            let payload = SettingsStore.shared.exportSyncPayload()
-                            UIPasteboard.general.string = payload
-                            syncMsg = "Đã chép gói đồng bộ. Mở bàn phím → bấm biểu tượng thanh trượt → bấm Sync."
+                            syncMsg = copySyncPayloadToClipboard()
                         } label: {
                             Label("Đồng bộ sang bàn phím", systemImage: "arrow.triangle.2.circlepath")
                                 .font(.subheadline.weight(.semibold))
@@ -543,6 +720,7 @@ struct KeyboardSettingsView: View {
                                 .foregroundStyle(brandGreen)
                         }
                     }
+                    .padding(.vertical, 4)
                 }
 
                 Section("Trải nghiệm gõ") {
@@ -574,19 +752,22 @@ struct KeyboardSettingsView: View {
                     .onChange(of: kbSize) { SettingsStore.shared.keyboardSize = $0; SettingsStore.shared.pushToKeychain() }
                 }
 
-                Section("Từ viết tắt (Gõ tắt)") {
+                Section("Từ viết tắt (\(sortedShortcuts.count))") {
                     HStack(spacing: 8) {
-                        TextField("Viết tắt (vd: ko)", text: $newShortcutKey)
+                        TextField("Tắt (vd: ko)", text: $newShortcutKey)
+                            .focused($isFieldFocused)
                             .textInputAutocapitalization(.never)
                             .autocorrectionDisabled()
-                            .frame(maxWidth: 110)
+                            .frame(maxWidth: 100)
                         Text("→").foregroundStyle(.secondary)
                         TextField("Nội dung đầy đủ", text: $newShortcutVal)
+                            .focused($isFieldFocused)
                         Button("Thêm") {
                             SettingsStore.shared.addShortcut(key: newShortcutKey, value: newShortcutVal)
                             shortcuts = SettingsStore.shared.textShortcuts
                             newShortcutKey = ""
                             newShortcutVal = ""
+                            isFieldFocused = false
                             dismissKeyboard()
                         }
                         .disabled(
@@ -618,11 +799,14 @@ struct KeyboardSettingsView: View {
                 Section("Từ điển cá nhân (Bỏ qua lỗi)") {
                     HStack {
                         TextField("Thêm tên riêng / thuật ngữ...", text: $newWord)
+                            .focused($isFieldFocused)
                             .textInputAutocapitalization(.never)
                         Button("Thêm") {
                             SettingsStore.shared.addIgnored(newWord)
                             ignoredWords = SettingsStore.shared.ignoredWords
                             newWord = ""
+                            isFieldFocused = false
+                            dismissKeyboard()
                         }
                         .disabled(newWord.trimmingCharacters(in: .whitespaces).isEmpty)
                     }
@@ -640,16 +824,21 @@ struct KeyboardSettingsView: View {
 
                 Section("Gõ thử bàn phím") {
                     TextField("Chạm vào đây để thử bàn phím GrammarTool...", text: $testText, axis: .vertical)
+                        .focused($isFieldFocused)
                         .lineLimit(2...5)
                 }
             }
             .scrollDismissesKeyboard(.interactively)
-            .onTapGesture { dismissKeyboard() }
             .navigationTitle("Cài đặt bàn phím")
             .toolbar {
-                ToolbarItemGroup(placement: .keyboard) {
-                    Spacer()
-                    Button("Xong") { dismissKeyboard() }
+                if isFieldFocused {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button("Ẩn phím") {
+                            isFieldFocused = false
+                            dismissKeyboard()
+                        }
+                        .fontWeight(.semibold)
+                    }
                 }
             }
         }
@@ -665,18 +854,22 @@ struct AiSettingsView: View {
     @State private var targetLang = SettingsStore.shared.targetLang
     @State private var statusText = ""
     @State private var isTesting = false
+    @FocusState private var isFieldFocused: Bool
 
     var body: some View {
         NavigationStack {
             Form {
                 Section("AI Gateway") {
                     TextField("Base URL", text: $baseUrl)
+                        .focused($isFieldFocused)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                     TextField("Model", text: $model)
+                        .focused($isFieldFocused)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                     SecureField("API Key", text: $apiKey)
+                        .focused($isFieldFocused)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
 
@@ -686,15 +879,15 @@ struct AiSettingsView: View {
                     }
 
                     Button {
+                        isFieldFocused = false
                         dismissKeyboard()
                         SettingsStore.shared.baseUrl = baseUrl
                         SettingsStore.shared.model = model
                         SettingsStore.shared.apiKey = apiKey
                         SettingsStore.shared.targetLang = targetLang
-                        SettingsStore.shared.pushToKeychain()
-                        statusText = "Đã lưu cấu hình."
+                        statusText = copySyncPayloadToClipboard()
                     } label: {
-                        Text("Lưu cấu hình")
+                        Text("Lưu & Chép gói đồng bộ")
                             .fontWeight(.semibold)
                             .frame(maxWidth: .infinity)
                     }
@@ -716,34 +909,42 @@ struct AiSettingsView: View {
                     }
                 }
 
-                Section("Hướng dẫn bật bàn phím trên iOS / iPadOS") {
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text("1. Cài đặt -> Cài đặt chung -> Bàn phím -> Bàn phím -> Thêm bàn phím mới -> GrammarTool.")
-                        Text("2. Bấm vào GrammarTool -> Bật Cho phép truy cập đầy đủ (Allow Full Access) để dùng AI Rewrite & Từ đồng nghĩa.")
-                    }
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                Section("Cài đặt bàn phím trên iOS") {
+                    Text("1. Bấm Mở Cài đặt iOS bên dưới → Bàn phím → Thêm bàn phím mới → GrammarTool.")
+                        .font(.footnote)
+                    Text("2. Bật Cho phép truy cập đầy đủ (Allow Full Access) để dùng AI kiểm tra, viết lại câu và đồng bộ.")
+                        .font(.footnote)
+                    Text("3. Nếu cài bằng KSign: bấm Lưu & Chép gói đồng bộ ở trên, sau đó mở bàn phím → bấm biểu tượng thanh trượt → bấm Sync.")
+                        .font(.footnote)
 
-                    Button("Mở Cài đặt iOS") {
-                        if let url = URL(string: UIApplication.openSettingsURLString) {
-                            UIApplication.shared.open(url)
-                        }
+                    Button {
+                        openSystemSettings()
+                    } label: {
+                        Label("Mở Cài đặt iOS", systemImage: "gearshape")
+                            .fontWeight(.semibold)
+                            .frame(maxWidth: .infinity)
                     }
                 }
             }
             .scrollDismissesKeyboard(.interactively)
-            .onTapGesture { dismissKeyboard() }
             .navigationTitle("Cài đặt")
             .toolbar {
-                ToolbarItemGroup(placement: .keyboard) {
-                    Spacer()
-                    Button("Xong") { dismissKeyboard() }
+                if isFieldFocused {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button("Ẩn phím") {
+                            isFieldFocused = false
+                            dismissKeyboard()
+                        }
+                        .fontWeight(.semibold)
+                    }
                 }
             }
         }
     }
 
     private func testApi() {
+        isFieldFocused = false
+        dismissKeyboard()
         SettingsStore.shared.baseUrl = baseUrl
         SettingsStore.shared.model = model
         SettingsStore.shared.apiKey = apiKey

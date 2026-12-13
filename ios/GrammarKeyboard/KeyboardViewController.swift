@@ -23,12 +23,41 @@ final class KeyboardViewController: UIInputViewController {
         case numbers
         case symbols
         case emoji
+        case quickSettings
     }
 
     private let offlineChecker = OfflineGrammarChecker()
     private let haptic = UIImpactFeedbackGenerator(style: .light)
     private let selectionHaptic = UISelectionFeedbackGenerator()
     private let keyPopup = KeyPopupView()
+
+    private lazy var quickSettingsPanel: QuickSettingsView = {
+        let panel = QuickSettingsView()
+        panel.translatesAutoresizingMaskIntoConstraints = false
+        panel.onClose = { [weak self] in
+            self?.triggerHaptic()
+            self?.currentPage = .letters
+            self?.rebuildKeyRows()
+        }
+        panel.onSettingChanged = { [weak self] in
+            guard let self else { return }
+            if SettingsStore.shared.hapticEnabled {
+                self.haptic.prepare()
+                self.haptic.impactOccurred()
+            }
+            if !SettingsStore.shared.autoCapEnabled {
+                self.isShifted = false
+                self.isCapsLocked = false
+            }
+        }
+        panel.onSizeChanged = { [weak self] newSize in
+            self?.appliedKeyboardSize = newSize
+        }
+        panel.onTapSync = { [weak self] in
+            self?.runClipboardSync() ?? ""
+        }
+        return panel
+    }()
 
     private lazy var emojiPicker: EmojiPickerView = {
         let picker = EmojiPickerView()
@@ -301,8 +330,11 @@ final class KeyboardViewController: UIInputViewController {
         })
 
         toolbarStack.addArrangedSubview(makeToolbarPill(title: "", symbol: "slider.horizontal.3", style: .subtle) { [weak self] in
-            self?.triggerHaptic()
-            self?.renderQuickSettingsToolbar()
+            guard let self else { return }
+            self.triggerHaptic()
+            self.composingWord = ""
+            self.currentPage = (self.currentPage == .quickSettings) ? .letters : .quickSettings
+            self.rebuildKeyRows()
         })
 
         if let status, !status.isEmpty {
@@ -347,134 +379,26 @@ final class KeyboardViewController: UIInputViewController {
         })
     }
 
-    private func renderQuickSettingsToolbar() {
-        clearToolbar()
-        let store = SettingsStore.shared
-
-        toolbarStack.addArrangedSubview(makeToolbarPill(
-            title: "Rung",
-            symbol: nil,
-            style: store.hapticEnabled ? .primary : .subtle
-        ) { [weak self] in
-            store.hapticEnabled.toggle()
-            store.syncNow()
-            if store.hapticEnabled {
-                self?.haptic.prepare()
-                self?.haptic.impactOccurred()
-            }
-            self?.renderQuickSettingsToolbar()
-        })
-
-        toolbarStack.addArrangedSubview(makeToolbarPill(
-            title: "Hoa",
-            symbol: nil,
-            style: store.autoCapEnabled ? .primary : .subtle
-        ) { [weak self] in
-            store.autoCapEnabled.toggle()
-            store.syncNow()
-            self?.triggerHaptic()
-            if !store.autoCapEnabled {
-                self?.isShifted = false
-                self?.isCapsLocked = false
-                self?.updateShiftVisuals()
-            } else {
-                self?.updateAutoShift()
-            }
-            self?.renderQuickSettingsToolbar()
-        })
-
-        toolbarStack.addArrangedSubview(makeToolbarPill(
-            title: "Chấm",
-            symbol: nil,
-            style: store.doubleSpacePeriod ? .primary : .subtle
-        ) { [weak self] in
-            store.doubleSpacePeriod.toggle()
-            store.syncNow()
-            self?.triggerHaptic()
-            self?.renderQuickSettingsToolbar()
-        })
-
-        toolbarStack.addArrangedSubview(makeToolbarPill(
-            title: "Auto",
-            symbol: nil,
-            style: store.autoCheckEnabled ? .primary : .subtle
-        ) { [weak self] in
-            store.autoCheckEnabled.toggle()
-            store.syncNow()
-            self?.triggerHaptic()
-            self?.renderQuickSettingsToolbar()
-        })
-
-        toolbarStack.addArrangedSubview(makeToolbarPill(
-            title: "Tắt",
-            symbol: nil,
-            style: store.shortcutsEnabled ? .primary : .subtle
-        ) { [weak self] in
-            store.shortcutsEnabled.toggle()
-            store.syncNow()
-            self?.triggerHaptic()
-            self?.renderQuickSettingsToolbar()
-        })
-
-        let sizeLabel: String
-        switch store.keyboardSize {
-        case "compact": sizeLabel = "S"
-        case "large": sizeLabel = "L"
-        default: sizeLabel = "M"
-        }
-        toolbarStack.addArrangedSubview(makeToolbarPill(
-            title: sizeLabel,
-            symbol: nil,
-            style: .subtle
-        ) { [weak self] in
-            let next: String
-            switch store.keyboardSize {
-            case "compact": next = "standard"
-            case "standard": next = "large"
-            default: next = "compact"
-            }
-            store.keyboardSize = next
-            store.syncNow()
-            self?.appliedKeyboardSize = next
-            self?.triggerHaptic()
-            self?.rebuildKeyRows()
-            self?.renderQuickSettingsToolbar()
-        })
-
-        toolbarStack.addArrangedSubview(makeToolbarPill(
-            title: "Sync",
-            symbol: nil,
-            style: .subtle
-        ) { [weak self] in
-            self?.runClipboardSync()
-        })
-
-        toolbarStack.addArrangedSubview(makeToolbarPill(title: "×", symbol: nil, style: .subtle) { [weak self] in
-            self?.renderToolbarDefault(status: nil)
-        })
-    }
-
-    private func runClipboardSync() {
+    private func runClipboardSync() -> String {
         triggerHaptic()
-        if SettingsStore.shared.pullFromKeychainIfNewer() {
-            syncSettingsFromStore()
-            renderToolbarDefault(status: "Đã đồng bộ")
-            return
-        }
-        guard hasFullAccess else {
-            renderToolbarDefault(status: "Bật Full Access")
-            return
-        }
-        if let raw = UIPasteboard.general.string,
+        if hasFullAccess,
+           let raw = UIPasteboard.general.string,
            SettingsStore.shared.importSyncPayload(raw) {
             if raw.hasPrefix(SettingsStore.syncPrefix) {
                 UIPasteboard.general.string = ""
             }
             syncSettingsFromStore()
-            renderToolbarDefault(status: "Đã đồng bộ")
-        } else {
-            renderToolbarDefault(status: "Bấm Đồng bộ trong app trước")
+            let count = SettingsStore.shared.textShortcuts.count
+            return "Đã đồng bộ (\(count) gõ tắt)"
         }
+        if SettingsStore.shared.pullFromKeychainIfNewer() {
+            syncSettingsFromStore()
+            return "Đã đồng bộ qua Keychain"
+        }
+        if !hasFullAccess {
+            return "Cần bật Full Access"
+        }
+        return "Bấm Đồng bộ trong App trước"
     }
 
     private func renderToolbarSuggestions(_ suggestions: [GrammarSuggestion]) {
@@ -819,19 +743,27 @@ final class KeyboardViewController: UIInputViewController {
         let keyHeight = keyHeightForDevice()
         let hGap: CGFloat = isPad ? 7 : 6
 
-        if currentPage == .emoji {
+        if currentPage == .emoji || currentPage == .quickSettings {
             keysStack.distribution = .fill
             let totalH = keyHeight * 4 + keysStack.spacing * 3
-            emojiPicker.reloadRecents()
+            let panel: UIView
+            if currentPage == .emoji {
+                emojiPicker.reloadRecents()
+                panel = emojiPicker
+            } else {
+                quickSettingsPanel.clearStatus()
+                quickSettingsPanel.refresh()
+                panel = quickSettingsPanel
+            }
             let wrapper = UIView()
             wrapper.translatesAutoresizingMaskIntoConstraints = false
             wrapper.heightAnchor.constraint(equalToConstant: totalH).isActive = true
-            wrapper.addSubview(emojiPicker)
+            wrapper.addSubview(panel)
             NSLayoutConstraint.activate([
-                emojiPicker.topAnchor.constraint(equalTo: wrapper.topAnchor),
-                emojiPicker.bottomAnchor.constraint(equalTo: wrapper.bottomAnchor),
-                emojiPicker.leadingAnchor.constraint(equalTo: wrapper.leadingAnchor),
-                emojiPicker.trailingAnchor.constraint(equalTo: wrapper.trailingAnchor)
+                panel.topAnchor.constraint(equalTo: wrapper.topAnchor),
+                panel.bottomAnchor.constraint(equalTo: wrapper.bottomAnchor),
+                panel.leadingAnchor.constraint(equalTo: wrapper.leadingAnchor),
+                panel.trailingAnchor.constraint(equalTo: wrapper.trailingAnchor)
             ])
             keysStack.addArrangedSubview(wrapper)
             return
@@ -853,7 +785,7 @@ final class KeyboardViewController: UIInputViewController {
             addUniformRow(["[", "]", "{", "}", "#", "%", "^", "*", "+", "="], height: keyHeight, spacing: hGap, trackLetters: false)
             addUniformRow(["_", "\\", "|", "~", "<", ">", "€", "£", "¥", "•"], height: keyHeight, spacing: hGap, trackLetters: false)
             addThirdRow(keys: [".", ",", "?", "!", "'"], page: .symbols, height: keyHeight, spacing: hGap)
-        case .emoji:
+        case .emoji, .quickSettings:
             break
         }
 

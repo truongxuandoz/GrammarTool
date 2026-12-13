@@ -1,0 +1,8 @@
+[package]
+name = "poc-cli"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+grammar-engine = { path = "../grammar-engine" }
+win-uia = { path = "../win-uia" }

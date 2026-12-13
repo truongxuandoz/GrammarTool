@@ -1,0 +1,13 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/grammar-engine",
+    "crates/win-uia",
+    "crates/poc-cli",
+    "crates/overlay-app",
+    "crates/desktop-app",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"

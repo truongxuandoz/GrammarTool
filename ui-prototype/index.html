@@ -1,0 +1,1762 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="color-scheme" content="light dark" />
+  <script>
+    try {
+      document.querySelector('meta[name="color-scheme"]').content =
+        localStorage.getItem("color-scheme") ?? "light dark";
+    } catch {}
+  </script>
+  <title>GrammarTool</title>
+  <style>
+    :root {
+      color-scheme: light dark;
+      &:has(> head > meta[name="color-scheme"][content="dark"]) {
+        color-scheme: dark;
+      }
+      &:has(> head > meta[name="color-scheme"][content="light"]) {
+        color-scheme: light;
+      }
+
+      /* Notion / Supabase / Discord inspired neutral surface scale */
+      --bg-app: light-dark(#ffffff, #121212);
+      --bg-sidebar: light-dark(#fbfbfa, #171717);
+      --bg-surface: light-dark(#ffffff, #1c1c1c);
+      --bg-subtle: light-dark(#f4f4f5, #232326);
+      --bg-hover: light-dark(#ececee, #2a2a2e);
+
+      --border: light-dark(#e4e4e7, #27272a);
+      --border-strong: light-dark(#d4d4d8, #3f3f46);
+
+      --text-primary: light-dark(#18181b, #ededed);
+      --text-secondary: light-dark(#52525b, #a1a1aa);
+      --text-muted: light-dark(#71717a, #71717a);
+
+      /* Single primary accent (Supabase green) + restrained semantic tones */
+      --accent: light-dark(#16a34a, #3ecf8e);
+      --accent-hover: light-dark(#15803d, #2fb87b);
+      --accent-fg: light-dark(#ffffff, #0a1f14);
+      --accent-soft: light-dark(#f0fdf4, rgba(62, 207, 142, 0.12));
+      --accent-text: light-dark(#15803d, #3ecf8e);
+
+      --red: light-dark(#dc2626, #f87171);
+      --red-soft: light-dark(#fef2f2, rgba(248, 113, 113, 0.12));
+
+      --purple: light-dark(#7c3aed, #a78bfa);
+      --purple-soft: light-dark(#f5f3ff, rgba(167, 139, 250, 0.12));
+
+      --blue: light-dark(#2563eb, #60a5fa);
+      --blue-soft: light-dark(#eff6ff, rgba(96, 165, 250, 0.12));
+
+      --radius: 6px;
+      --radius-lg: 8px;
+      --font-sans: "Segoe UI", -apple-system, BlinkMacSystemFont, Inter, sans-serif;
+      --font-mono: ui-monospace, "Cascadia Code", Consolas, monospace;
+    }
+
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+
+    body {
+      font-family: var(--font-sans);
+      background: var(--bg-app);
+      color: var(--text-primary);
+      height: 100vh;
+      overflow: hidden;
+      display: flex;
+      font-size: 14px;
+      line-height: 1.5;
+      font-variant-numeric: tabular-nums;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    /* Sidebar (Discord / Supabase Studio style) */
+    .sidebar {
+      width: 232px;
+      background: var(--bg-sidebar);
+      border-right: 1px solid var(--border);
+      display: flex;
+      flex-direction: column;
+      padding: 14px 10px;
+      flex-shrink: 0;
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 4px 8px 14px;
+    }
+
+    .brand-name {
+      font-weight: 700;
+      font-size: 14px;
+      letter-spacing: -0.02em;
+    }
+
+    .brand-ver {
+      font-family: var(--font-mono);
+      font-size: 11px;
+      color: var(--text-muted);
+    }
+
+    .status-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 7px 9px;
+      margin: 0 2px 16px;
+      border-radius: var(--radius);
+      border: 1px solid var(--border);
+      background: var(--bg-surface);
+      color: var(--text-primary);
+      font-family: inherit;
+      font-size: 12px;
+      font-weight: 500;
+      cursor: pointer;
+      transition: border-color 0.12s;
+    }
+
+    .status-row:hover {
+      border-color: var(--border-strong);
+    }
+
+    .status-left {
+      display: flex;
+      align-items: center;
+      gap: 7px;
+    }
+
+    .dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: var(--accent);
+      flex-shrink: 0;
+    }
+
+    .dot.paused {
+      background: var(--text-muted);
+    }
+
+    .nav-section {
+      font-size: 11px;
+      font-weight: 600;
+      color: var(--text-muted);
+      padding: 0 8px 6px;
+      letter-spacing: 0.02em;
+    }
+
+    .nav {
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+      flex: 1;
+    }
+
+    .nav-btn {
+      display: flex;
+      align-items: center;
+      gap: 9px;
+      width: 100%;
+      padding: 7px 9px;
+      border: none;
+      border-radius: var(--radius);
+      background: transparent;
+      color: var(--text-secondary);
+      font-family: inherit;
+      font-size: 13.5px;
+      font-weight: 500;
+      cursor: pointer;
+      text-align: left;
+      transition: background 0.1s, color 0.1s;
+    }
+
+    .nav-btn svg {
+      width: 15px;
+      height: 15px;
+      stroke: currentColor;
+      fill: none;
+      stroke-width: 1.7;
+      stroke-linecap: round;
+      stroke-linejoin: round;
+      opacity: 0.75;
+      flex-shrink: 0;
+    }
+
+    .nav-btn:hover {
+      background: var(--bg-hover);
+      color: var(--text-primary);
+    }
+
+    .nav-btn.active {
+      background: var(--bg-subtle);
+      color: var(--text-primary);
+      font-weight: 600;
+    }
+
+    .nav-btn.active svg {
+      opacity: 1;
+    }
+
+    .nav-count {
+      margin-left: auto;
+      font-family: var(--font-mono);
+      font-size: 11px;
+      color: var(--text-muted);
+    }
+
+    .nav-count.has-issues {
+      color: var(--red);
+      font-weight: 600;
+    }
+
+    .sidebar-footer {
+      border-top: 1px solid var(--border);
+      padding-top: 10px;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+
+    .footer-meta {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 4px 8px;
+      font-size: 12px;
+      color: var(--text-secondary);
+    }
+
+    .footer-btn {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 6px 8px;
+      border-radius: var(--radius);
+      border: 1px solid var(--border);
+      background: transparent;
+      color: var(--text-secondary);
+      font-family: inherit;
+      font-size: 12px;
+      cursor: pointer;
+    }
+
+    .footer-btn:hover {
+      background: var(--bg-hover);
+      color: var(--text-primary);
+    }
+
+    /* Main Workspace */
+    .main {
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+    }
+
+    .screen {
+      display: none;
+      flex: 1;
+      flex-direction: column;
+      overflow: hidden;
+    }
+
+    .screen.active {
+      display: flex;
+    }
+
+    .topbar {
+      height: 52px;
+      padding: 0 24px;
+      border-bottom: 1px solid var(--border);
+      background: var(--bg-app);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      flex-shrink: 0;
+    }
+
+    .topbar-left {
+      display: flex;
+      align-items: center;
+      gap: 14px;
+    }
+
+    .doc-title {
+      font-size: 14px;
+      font-weight: 600;
+      letter-spacing: -0.01em;
+    }
+
+    .meta-sep {
+      color: var(--border-strong);
+    }
+
+    .metric-inline {
+      font-family: var(--font-mono);
+      font-size: 12px;
+      color: var(--text-secondary);
+    }
+
+    .metric-inline strong {
+      color: var(--text-primary);
+      font-weight: 600;
+    }
+
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      padding: 6px 12px;
+      border-radius: var(--radius);
+      border: 1px solid var(--border);
+      background: var(--bg-surface);
+      color: var(--text-primary);
+      font-family: inherit;
+      font-size: 12.5px;
+      font-weight: 500;
+      cursor: pointer;
+      transition: background 0.1s, border-color 0.1s;
+    }
+
+    .btn:hover {
+      background: var(--bg-hover);
+      border-color: var(--border-strong);
+    }
+
+    .btn-primary {
+      background: var(--accent);
+      border-color: var(--accent);
+      color: var(--accent-fg);
+      font-weight: 600;
+    }
+
+    .btn-primary:hover {
+      background: var(--accent-hover);
+      border-color: var(--accent-hover);
+    }
+
+    .btn-ghost {
+      border-color: transparent;
+      background: transparent;
+      color: var(--text-secondary);
+    }
+
+    .btn-ghost:hover {
+      background: var(--bg-subtle);
+      color: var(--text-primary);
+      border-color: transparent;
+    }
+
+    /* Screen 1: Writing Studio */
+    .studio-grid {
+      flex: 1;
+      display: grid;
+      grid-template-columns: 1fr 356px;
+      overflow: hidden;
+    }
+
+    .editor-pane {
+      display: flex;
+      flex-direction: column;
+      padding: 36px 48px 28px;
+      overflow-y: auto;
+    }
+
+    .editor-wrap {
+      max-width: 680px;
+      width: 100%;
+      margin: 0 auto;
+    }
+
+    .doc-h1 {
+      font-size: 24px;
+      font-weight: 700;
+      letter-spacing: -0.025em;
+      margin-bottom: 18px;
+      color: var(--text-primary);
+    }
+
+    .editor-canvas {
+      font-size: 16px;
+      line-height: 1.85;
+      color: var(--text-primary);
+      min-height: 220px;
+      padding-bottom: 24px;
+      border-bottom: 1px solid var(--border);
+    }
+
+    .err-span {
+      cursor: pointer;
+      padding-bottom: 1px;
+      transition: background 0.12s;
+    }
+
+    .err-grammar {
+      border-bottom: 2px solid var(--red);
+    }
+    .err-grammar:hover, .err-grammar.focused {
+      background: var(--red-soft);
+    }
+
+    .err-ai {
+      border-bottom: 2px solid var(--purple);
+    }
+    .err-ai:hover, .err-ai.focused {
+      background: var(--purple-soft);
+    }
+
+    .err-vocab {
+      border-bottom: 2px solid var(--blue);
+    }
+    .err-vocab:hover, .err-vocab.focused {
+      background: var(--blue-soft);
+    }
+
+    /* Quiet Rewrite Strip */
+    .rewrite-section {
+      margin-top: 20px;
+    }
+
+    .rewrite-label {
+      font-size: 12px;
+      font-weight: 500;
+      color: var(--text-muted);
+      margin-bottom: 10px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+
+    .tone-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+
+    .chip {
+      padding: 5px 11px;
+      border-radius: var(--radius);
+      border: 1px solid var(--border);
+      background: transparent;
+      color: var(--text-secondary);
+      font-family: inherit;
+      font-size: 12.5px;
+      font-weight: 500;
+      cursor: pointer;
+      transition: all 0.12s;
+    }
+
+    .chip:hover {
+      background: var(--bg-subtle);
+      color: var(--text-primary);
+    }
+
+    .chip.active {
+      background: var(--bg-subtle);
+      border-color: var(--border-strong);
+      color: var(--text-primary);
+      font-weight: 600;
+    }
+
+    .rewrite-preview {
+      margin-top: 12px;
+      padding: 14px 16px;
+      border-radius: var(--radius-lg);
+      border: 1px solid var(--border);
+      background: var(--bg-subtle);
+      font-size: 14px;
+      line-height: 1.65;
+      display: none;
+    }
+
+    .rewrite-preview.show {
+      display: block;
+    }
+
+    /* Right Suggestions Rail */
+    .side-panel {
+      border-left: 1px solid var(--border);
+      background: var(--bg-sidebar);
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+    }
+
+    .panel-tabs {
+      display: flex;
+      gap: 2px;
+      padding: 10px 12px;
+      border-bottom: 1px solid var(--border);
+    }
+
+    .filter-tab {
+      padding: 5px 9px;
+      border-radius: var(--radius);
+      border: none;
+      background: transparent;
+      color: var(--text-secondary);
+      font-family: inherit;
+      font-size: 12px;
+      font-weight: 500;
+      cursor: pointer;
+    }
+
+    .filter-tab:hover {
+      color: var(--text-primary);
+    }
+
+    .filter-tab.active {
+      background: var(--bg-subtle);
+      color: var(--text-primary);
+      font-weight: 600;
+    }
+
+    .cards-list {
+      flex: 1;
+      overflow-y: auto;
+      padding: 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    .issue-card {
+      border: 1px solid var(--border);
+      border-radius: var(--radius-lg);
+      padding: 12px 14px;
+      background: var(--bg-surface);
+      transition: border-color 0.12s;
+    }
+
+    .issue-card.highlighted {
+      border-color: var(--text-primary);
+    }
+
+    .issue-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-bottom: 7px;
+    }
+
+    .cat-label {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 11.5px;
+      font-weight: 600;
+      color: var(--text-secondary);
+    }
+
+    .cat-dot {
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
+    }
+
+    .cat-dot.grammar { background: var(--red); }
+    .cat-dot.ai { background: var(--purple); }
+    .cat-dot.vocab { background: var(--blue); }
+
+    .diff-line {
+      font-size: 13.5px;
+      margin-bottom: 6px;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .del-word {
+      text-decoration: line-through;
+      color: var(--text-muted);
+    }
+
+    .add-word {
+      color: var(--accent-text);
+      font-weight: 600;
+    }
+
+    .issue-msg {
+      font-size: 12.5px;
+      color: var(--text-secondary);
+      line-height: 1.5;
+      margin-bottom: 10px;
+    }
+
+    .vi-explain {
+      font-size: 12px;
+      color: var(--text-secondary);
+      background: var(--bg-subtle);
+      border-left: 2px solid var(--border-strong);
+      padding: 7px 10px;
+      margin-bottom: 10px;
+      display: none;
+      line-height: 1.5;
+    }
+
+    .vi-explain.open {
+      display: block;
+    }
+
+    .card-actions {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    /* Scrollable Content Screens */
+    .scroll-content {
+      flex: 1;
+      overflow-y: auto;
+      padding: 28px 36px 44px;
+    }
+
+    .container {
+      max-width: 980px;
+      margin: 0 auto;
+    }
+
+    .kpi-grid {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 12px;
+      margin-bottom: 20px;
+    }
+
+    .card {
+      background: var(--bg-surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-lg);
+      padding: 18px 20px;
+    }
+
+    .kpi-label {
+      font-size: 12px;
+      color: var(--text-muted);
+      margin-bottom: 6px;
+    }
+
+    .kpi-val {
+      font-size: 22px;
+      font-weight: 700;
+      letter-spacing: -0.02em;
+    }
+
+    .kpi-sub {
+      font-size: 12px;
+      color: var(--text-secondary);
+      margin-top: 4px;
+    }
+
+    .two-col {
+      display: grid;
+      grid-template-columns: 1.05fr 0.95fr;
+      gap: 16px;
+    }
+
+    .section-title {
+      font-size: 14px;
+      font-weight: 600;
+      margin-bottom: 14px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+
+    .muted-note {
+      font-size: 12px;
+      color: var(--text-muted);
+      font-weight: 400;
+    }
+
+    /* Clean Bar Chart */
+    .bar-row {
+      margin-bottom: 13px;
+    }
+
+    .bar-row:last-child {
+      margin-bottom: 0;
+    }
+
+    .bar-meta {
+      display: flex;
+      justify-content: space-between;
+      font-size: 13px;
+      margin-bottom: 5px;
+    }
+
+    .bar-meta span {
+      color: var(--text-secondary);
+    }
+
+    .bar-track {
+      height: 6px;
+      border-radius: 99px;
+      background: var(--bg-subtle);
+      overflow: hidden;
+    }
+
+    .bar-fill {
+      height: 100%;
+      border-radius: 99px;
+      background: var(--text-primary);
+      opacity: 0.78;
+    }
+
+    /* Mini Quiz */
+    .quiz-q {
+      font-size: 14.5px;
+      font-weight: 500;
+      line-height: 1.55;
+      margin-bottom: 12px;
+      padding: 12px 14px;
+      background: var(--bg-subtle);
+      border-radius: var(--radius);
+    }
+
+    .quiz-options {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      margin-bottom: 12px;
+    }
+
+    .quiz-opt {
+      padding: 9px 12px;
+      border-radius: var(--radius);
+      border: 1px solid var(--border);
+      background: var(--bg-surface);
+      color: var(--text-primary);
+      font-family: inherit;
+      font-size: 13.5px;
+      text-align: left;
+      cursor: pointer;
+      transition: background 0.1s, border-color 0.1s;
+    }
+
+    .quiz-opt:hover:not(:disabled) {
+      background: var(--bg-subtle);
+      border-color: var(--border-strong);
+    }
+
+    .quiz-opt.correct {
+      border-color: var(--accent);
+      background: var(--accent-soft);
+      color: var(--accent-text);
+      font-weight: 600;
+    }
+
+    .quiz-opt.wrong {
+      border-color: var(--red);
+      background: var(--red-soft);
+      color: var(--red);
+    }
+
+    .quiz-feedback {
+      font-size: 12.5px;
+      color: var(--text-secondary);
+      line-height: 1.55;
+      padding: 10px 12px;
+      border-radius: var(--radius);
+      background: var(--bg-subtle);
+      margin-bottom: 12px;
+      display: none;
+    }
+
+    /* Practice */
+    .practice-textarea {
+      width: 100%;
+      min-height: 132px;
+      padding: 12px 14px;
+      border-radius: var(--radius);
+      border: 1px solid var(--border);
+      background: var(--bg-app);
+      color: var(--text-primary);
+      font-family: inherit;
+      font-size: 14.5px;
+      line-height: 1.65;
+      resize: vertical;
+      margin-top: 12px;
+    }
+
+    .practice-textarea:focus {
+      outline: 1.5px solid var(--border-strong);
+      border-color: var(--border-strong);
+    }
+
+    .diff-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 12px;
+      margin-top: 14px;
+    }
+
+    .diff-box {
+      padding: 14px 16px;
+      border-radius: var(--radius);
+      border: 1px solid var(--border);
+      background: var(--bg-subtle);
+      font-size: 13.5px;
+      line-height: 1.7;
+    }
+
+    .diff-head {
+      font-size: 11px;
+      font-weight: 600;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      color: var(--text-muted);
+      margin-bottom: 6px;
+    }
+
+    /* Settings */
+    .setting-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      padding: 13px 0;
+      border-bottom: 1px solid var(--border);
+    }
+
+    .setting-row:last-child {
+      border-bottom: none;
+    }
+
+    .setting-title {
+      font-size: 13.5px;
+      font-weight: 500;
+    }
+
+    .setting-desc {
+      font-size: 12px;
+      color: var(--text-muted);
+      margin-top: 2px;
+    }
+
+    .switch {
+      width: 38px;
+      height: 21px;
+      border-radius: 99px;
+      background: var(--border-strong);
+      border: none;
+      position: relative;
+      cursor: pointer;
+      transition: background 0.15s;
+      flex-shrink: 0;
+    }
+
+    .switch::after {
+      content: "";
+      position: absolute;
+      top: 2.5px;
+      left: 2.5px;
+      width: 16px;
+      height: 16px;
+      border-radius: 50%;
+      background: #fff;
+      transition: transform 0.15s;
+    }
+
+    .switch.on {
+      background: var(--accent);
+    }
+
+    .switch.on::after {
+      transform: translateX(17px);
+    }
+
+    .segmented {
+      display: inline-flex;
+      background: var(--bg-subtle);
+      padding: 2px;
+      border-radius: var(--radius);
+      border: 1px solid var(--border);
+    }
+
+    .segmented button {
+      padding: 4px 10px;
+      border: none;
+      border-radius: 4px;
+      background: transparent;
+      color: var(--text-secondary);
+      font-family: inherit;
+      font-size: 12px;
+      font-weight: 500;
+      cursor: pointer;
+    }
+
+    .segmented button.active {
+      background: var(--bg-surface);
+      color: var(--text-primary);
+      font-weight: 600;
+    }
+
+    .dict-tags {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      margin-top: 12px;
+    }
+
+    .dict-tag {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 3px 9px;
+      border-radius: var(--radius);
+      background: var(--bg-subtle);
+      border: 1px solid var(--border);
+      font-family: var(--font-mono);
+      font-size: 12px;
+    }
+
+    .dict-tag button {
+      border: none;
+      background: transparent;
+      color: var(--text-muted);
+      cursor: pointer;
+      font-size: 14px;
+      line-height: 1;
+    }
+
+    .dict-tag button:hover {
+      color: var(--red);
+    }
+
+    .text-input {
+      flex: 1;
+      padding: 6px 10px;
+      border-radius: var(--radius);
+      border: 1px solid var(--border);
+      background: var(--bg-app);
+      color: var(--text-primary);
+      font-family: inherit;
+      font-size: 13px;
+    }
+
+    .text-input:focus {
+      outline: 1.5px solid var(--border-strong);
+    }
+
+    .empty-state {
+      text-align: center;
+      padding: 44px 16px;
+      color: var(--text-muted);
+      font-size: 13px;
+    }
+
+    .toast {
+      position: fixed;
+      bottom: 18px;
+      right: 22px;
+      padding: 9px 14px;
+      border-radius: var(--radius);
+      background: var(--text-primary);
+      color: var(--bg-app);
+      font-size: 12.5px;
+      font-weight: 500;
+      opacity: 0;
+      transform: translateY(8px);
+      pointer-events: none;
+      transition: all 0.16s;
+    }
+
+    .toast.show {
+      opacity: 1;
+      transform: translateY(0);
+    }
+  </style>
+</head>
+<body>
+  <!-- Sidebar -->
+  <aside class="sidebar">
+    <div class="brand">
+      <span class="brand-name">GrammarTool</span>
+      <span class="brand-ver">v0.1</span>
+    </div>
+
+    <button class="status-row" id="sidebarOverlayBtn" title="Bật/tắt gạch chân trên Word & Web">
+      <span class="status-left">
+        <span class="dot" id="overlayDot"></span>
+        <span id="overlayStatusText">Overlay Active</span>
+      </span>
+      <span style="font-size:11px;color:var(--text-muted);">Word, Web</span>
+    </button>
+
+    <div class="nav-section">Workspace</div>
+    <nav class="nav">
+      <button class="nav-btn active" data-screen="studio">
+        <svg viewBox="0 0 24 24"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>
+        <span>Writing Studio</span>
+        <span class="nav-count has-issues" id="navIssueCount">5</span>
+      </button>
+      <button class="nav-btn" data-screen="notebook">
+        <svg viewBox="0 0 24 24"><path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H20v20H6.5a2.5 2.5 0 0 1 0-5H20"/></svg>
+        <span>Mistake Notebook</span>
+        <span class="nav-count">3</span>
+      </button>
+      <button class="nav-btn" data-screen="practice">
+        <svg viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/><path d="M16 13H8"/><path d="M16 17H8"/></svg>
+        <span>Writing Practice</span>
+      </button>
+      <button class="nav-btn" data-screen="settings">
+        <svg viewBox="0 0 24 24"><line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="1" y1="14" x2="7" y2="14"/><line x1="9" y1="8" x2="15" y2="8"/><line x1="17" y1="16" x2="23" y2="16"/></svg>
+        <span>Overlay &amp; Settings</span>
+      </button>
+    </nav>
+
+    <div class="sidebar-footer">
+      <div class="footer-meta">
+        <span>Writing streak</span>
+        <strong style="font-family:var(--font-mono);color:var(--text-primary);">7d</strong>
+      </div>
+      <button class="footer-btn" id="quickThemeBtn">
+        <span>Theme</span>
+        <span id="themeLabel" style="font-family:var(--font-mono);">System</span>
+      </button>
+    </div>
+  </aside>
+
+  <!-- Main Content -->
+  <main class="main">
+    <!-- SCREEN 1: WRITING STUDIO -->
+    <section class="screen active" id="screen-studio">
+      <header class="topbar">
+        <div class="topbar-left">
+          <span class="doc-title">Project Update Email</span>
+          <span class="meta-sep">/</span>
+          <span class="metric-inline">Score <strong id="writingScoreVal">70</strong>/100</span>
+          <span class="metric-inline">Level <strong id="cefrVal">B1</strong></span>
+          <span class="metric-inline" id="wordCountLabel">41 words</span>
+        </div>
+        <div style="display:flex;align-items:center;gap:8px;">
+          <button class="btn btn-ghost" id="resetSampleBtn">Reset</button>
+          <button class="btn btn-primary" id="acceptAllBtn">Accept all</button>
+        </div>
+      </header>
+
+      <div class="studio-grid">
+        <div class="editor-pane">
+          <div class="editor-wrap">
+            <h1 class="doc-h1">Q3 Launch Update</h1>
+            <div class="editor-canvas" id="editorCanvas"></div>
+
+            <div class="rewrite-section">
+              <div class="rewrite-label">
+                <span>Rewrite tone</span>
+                <span style="font-family:var(--font-mono);font-size:11px;">minimax-m3.1-flash</span>
+              </div>
+              <div class="tone-row">
+                <button class="chip" data-tone="professional">Professional</button>
+                <button class="chip" data-tone="ielts">Academic (C1)</button>
+                <button class="chip" data-tone="concise">Concise</button>
+                <button class="chip" data-tone="vietlish">Vietlish to Native</button>
+              </div>
+              <div class="rewrite-preview" id="rewritePreview">
+                <div id="rewritePreviewText" style="margin-bottom:12px;"></div>
+                <div style="display:flex;gap:8px;">
+                  <button class="btn btn-primary" id="applyRewriteBtn">Replace text</button>
+                  <button class="btn btn-ghost" id="closeRewriteBtn">Dismiss</button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <aside class="side-panel">
+          <div class="panel-tabs">
+            <button class="filter-tab active" data-filter="all">All</button>
+            <button class="filter-tab" data-filter="grammar">Grammar</button>
+            <button class="filter-tab" data-filter="ai">Deep AI</button>
+            <button class="filter-tab" data-filter="vocab">Vocab</button>
+          </div>
+          <div class="cards-list" id="cardsList"></div>
+        </aside>
+      </div>
+    </section>
+
+    <!-- SCREEN 2: MISTAKE NOTEBOOK -->
+    <section class="screen" id="screen-notebook">
+      <header class="topbar">
+        <div class="topbar-left">
+          <span class="doc-title">Mistake Notebook</span>
+          <span class="meta-sep">/</span>
+          <span class="metric-inline">Synced from Word &amp; Chrome</span>
+        </div>
+      </header>
+
+      <div class="scroll-content">
+        <div class="container">
+          <div class="kpi-grid">
+            <div class="card">
+              <div class="kpi-label">Issues fixed (7d)</div>
+              <div class="kpi-val" id="kpiFixed">142</div>
+              <div class="kpi-sub">-18% repeated errors</div>
+            </div>
+            <div class="card">
+              <div class="kpi-label">Accuracy</div>
+              <div class="kpi-val">91%</div>
+              <div class="kpi-sub">Up from 83% last week</div>
+            </div>
+            <div class="card">
+              <div class="kpi-label">Top weakness</div>
+              <div class="kpi-val" style="font-size:17px;padding-top:4px;">Subject-Verb</div>
+              <div class="kpi-sub">14 occurrences</div>
+            </div>
+            <div class="card">
+              <div class="kpi-label">Words upgraded</div>
+              <div class="kpi-val">36</div>
+              <div class="kpi-sub">Target level B2–C1</div>
+            </div>
+          </div>
+
+          <div class="two-col">
+            <div class="card">
+              <div class="section-title">
+                <span>Frequent error categories</span>
+                <span class="muted-note">Last 7 days</span>
+              </div>
+              <div class="bar-row">
+                <div class="bar-meta"><span>Subject-verb agreement</span><strong>14</strong></div>
+                <div class="bar-track"><div class="bar-fill" style="width:88%;"></div></div>
+              </div>
+              <div class="bar-row">
+                <div class="bar-meta"><span>Verb tense &amp; sequence</span><strong>10</strong></div>
+                <div class="bar-track"><div class="bar-fill" style="width:65%;"></div></div>
+              </div>
+              <div class="bar-row">
+                <div class="bar-meta"><span>Articles &amp; uncountable nouns</span><strong>8</strong></div>
+                <div class="bar-track"><div class="bar-fill" style="width:52%;"></div></div>
+              </div>
+              <div class="bar-row">
+                <div class="bar-meta"><span>Prepositions &amp; gerunds</span><strong>6</strong></div>
+                <div class="bar-track"><div class="bar-fill" style="width:38%;"></div></div>
+              </div>
+              <div class="bar-row">
+                <div class="bar-meta"><span>Dangling modifiers</span><strong>4</strong></div>
+                <div class="bar-track"><div class="bar-fill" style="width:26%;"></div></div>
+              </div>
+            </div>
+
+            <div class="card">
+              <div class="section-title">
+                <span>Review quiz</span>
+                <span class="muted-note" id="quizProgress">1 / 3</span>
+              </div>
+              <div class="quiz-q" id="quizQuestion"></div>
+              <div class="quiz-options" id="quizOptions"></div>
+              <div class="quiz-feedback" id="quizFeedback"></div>
+              <button class="btn btn-primary" id="nextQuizBtn" style="display:none;">Next question</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- SCREEN 3: WRITING PRACTICE -->
+    <section class="screen" id="screen-practice">
+      <header class="topbar">
+        <div class="topbar-left">
+          <span class="doc-title">Writing Practice</span>
+          <span class="meta-sep">/</span>
+          <span class="metric-inline">Native comparison &amp; scoring</span>
+        </div>
+      </header>
+
+      <div class="scroll-content">
+        <div class="container">
+          <div class="card" style="margin-bottom:16px;">
+            <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px;margin-bottom:14px;">
+              <div class="tone-row" id="practiceTopics">
+                <button class="chip active" data-topic="email">Business Email</button>
+                <button class="chip" data-topic="ielts">IELTS Task 2</button>
+                <button class="chip" data-topic="journal">Daily Journal</button>
+              </div>
+              <span class="muted-note">Click a vocabulary hint to insert</span>
+            </div>
+
+            <div id="practicePrompt" style="font-size:14px;font-weight:500;margin-bottom:10px;"></div>
+            <div class="tone-row" id="vocabHints"></div>
+
+            <textarea class="practice-textarea" id="practiceInput">Dear John, I am writing to inform that we discussed about the deadline yesterday. Everyone in our team have worked very hard, so I look forward to see your feedback soon.</textarea>
+
+            <div style="display:flex;justify-content:flex-end;margin-top:12px;">
+              <button class="btn btn-primary" id="gradePracticeBtn">Evaluate &amp; compare</button>
+            </div>
+          </div>
+
+          <div class="card" id="practiceResult" style="display:none;">
+            <div class="section-title">
+              <span>Evaluation</span>
+              <span class="metric-inline">Overall <strong>7.5 / 9.0</strong> (B2+)</span>
+            </div>
+
+            <div class="kpi-grid" style="margin-bottom:14px;">
+              <div style="border:1px solid var(--border);padding:10px 12px;border-radius:6px;">
+                <div class="kpi-label">Grammar</div><strong>7.0</strong>
+              </div>
+              <div style="border:1px solid var(--border);padding:10px 12px;border-radius:6px;">
+                <div class="kpi-label">Vocabulary</div><strong>7.5</strong>
+              </div>
+              <div style="border:1px solid var(--border);padding:10px 12px;border-radius:6px;">
+                <div class="kpi-label">Coherence</div><strong>8.0</strong>
+              </div>
+              <div style="border:1px solid var(--border);padding:10px 12px;border-radius:6px;">
+                <div class="kpi-label">Clarity</div><strong>8.0</strong>
+              </div>
+            </div>
+
+            <div class="diff-grid">
+              <div class="diff-box">
+                <div class="diff-head">Your draft</div>
+                Dear John, I am writing to <span class="del-word">inform that</span> we <span class="del-word">discussed about</span> the deadline yesterday. Everyone in our team <span class="del-word">have</span> worked very hard, so I look forward to <span class="del-word">see</span> your feedback soon.
+              </div>
+              <div class="diff-box">
+                <div class="diff-head">Native version</div>
+                Dear John, I am writing to <span class="add-word">let you know that</span> we <span class="add-word">discussed</span> the deadline yesterday. Everyone on our team <span class="add-word">has</span> worked diligently, and I look forward to <span class="add-word">receiving</span> your feedback soon.
+              </div>
+            </div>
+            <div style="margin-top:12px;font-size:12.5px;color:var(--text-secondary);line-height:1.6;">
+              <strong>Ghi chú:</strong> <code>inform</code> cần tân ngữ (<code>inform you that</code>) hoặc dùng <code>let you know</code>; <code>Everyone</code> chia số ít (<code>has</code>); sau <code>look forward to</code> dùng <code>V-ing</code> (<code>receiving</code>).
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- SCREEN 4: OVERLAY & SETTINGS -->
+    <section class="screen" id="screen-settings">
+      <header class="topbar">
+        <div class="topbar-left">
+          <span class="doc-title">Overlay &amp; Settings</span>
+          <span class="meta-sep">/</span>
+          <span class="metric-inline">Windows UIA &amp; Local Preferences</span>
+        </div>
+      </header>
+
+      <div class="scroll-content">
+        <div class="container">
+          <div class="two-col">
+            <div class="card">
+              <div class="section-title">System-wide Overlay</div>
+
+              <div class="setting-row">
+                <div>
+                  <div class="setting-title">Enable overlay in Word, Chrome, Notepad</div>
+                  <div class="setting-desc">Transparent click-through underlines via Windows UIA</div>
+                </div>
+                <button class="switch on" id="toggleOverlaySwitch" aria-label="Toggle overlay"></button>
+              </div>
+
+              <div class="setting-row">
+                <div>
+                  <div class="setting-title">Deep AI check (Tier-2)</div>
+                  <div class="setting-desc">minimax-m3.1-flash after 0.9s typing pause</div>
+                </div>
+                <button class="switch on" data-toggle aria-label="Toggle Deep AI"></button>
+              </div>
+
+              <div class="setting-row">
+                <div>
+                  <div class="setting-title">Ignore Vietnamese text</div>
+                  <div class="setting-desc">Skip English checking when Vietnamese diacritics are detected</div>
+                </div>
+                <button class="switch on" data-toggle aria-label="Toggle Vietnamese skip"></button>
+              </div>
+
+              <div class="setting-row">
+                <div>
+                  <div class="setting-title">Launch at Windows startup</div>
+                  <div class="setting-desc">Run silently in the System Tray</div>
+                </div>
+                <button class="switch on" data-toggle aria-label="Toggle autostart"></button>
+              </div>
+
+              <div class="setting-row">
+                <div>
+                  <div class="setting-title">Appearance</div>
+                  <div class="setting-desc">Follow OS theme or pin Light / Dark</div>
+                </div>
+                <div class="segmented" id="themeSegmented">
+                  <button data-theme="light dark" class="active">System</button>
+                  <button data-theme="light">Light</button>
+                  <button data-theme="dark">Dark</button>
+                </div>
+              </div>
+            </div>
+
+            <div class="card">
+              <div class="section-title">
+                <span>Personal dictionary</span>
+                <span class="muted-note">ignored.txt</span>
+              </div>
+              <div style="display:flex;gap:8px;">
+                <input id="newDictInput" class="text-input" type="text" placeholder="Add term or proper noun..." />
+                <button class="btn btn-primary" id="addDictBtn">Add</button>
+              </div>
+              <div class="dict-tags" id="dictTags"></div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    const INITIAL_ISSUES = [
+      {
+        id: "i1",
+        type: "grammar",
+        badge: "Agreement",
+        original: "this are an test",
+        replacement: "this is a test",
+        message: "Singular subject 'this' requires 'is', and 'test' takes indefinite article 'a'.",
+        vi: "Chủ ngữ số ít 'this' đi với 'is' (không dùng 'are'), và trước phụ âm 't' của 'test' dùng mạo từ 'a' thay vì 'an'.",
+      },
+      {
+        id: "i2",
+        type: "ai",
+        badge: "AI · Modifier",
+        original: "Walking down the street, the trees looked beautiful",
+        replacement: "As I walked down the street, the trees looked beautiful",
+        message: "Dangling modifier: 'the trees' were not walking down the street.",
+        vi: "Lỗi bổ ngữ lơ lửng (Dangling Modifier): Cụm 'Walking down the street' đang bổ nghĩa nhầm cho 'the trees'. Thêm chủ ngữ 'As I walked...'.",
+      },
+      {
+        id: "i3",
+        type: "grammar",
+        badge: "Preposition",
+        original: "discussed about",
+        replacement: "discussed",
+        message: "'Discuss' is transitive and does not take 'about'.",
+        vi: "'Discuss' là ngoại động từ, không dùng thêm giới từ 'about' phía sau.",
+      },
+      {
+        id: "i4",
+        type: "grammar",
+        badge: "Gerund",
+        original: "look forward to see",
+        replacement: "look forward to seeing",
+        message: "Use a gerund (V-ing) after 'look forward to'.",
+        vi: "Sau cụm giới từ 'look forward to' luôn dùng V-ing ('seeing').",
+      },
+      {
+        id: "i5",
+        type: "vocab",
+        badge: "Vocabulary",
+        original: "very good",
+        replacement: "exceptional",
+        message: "Replace basic phrase 'very good' with a sharper C1 adjective.",
+        vi: "Thay 'very good' bằng 'exceptional' hoặc 'promising' để câu văn tự nhiên và chuyên nghiệp hơn.",
+      },
+    ];
+
+    const BASE_TEXT =
+      "Hello team, this are an test draft for our Q3 update. Walking down the street, the trees looked beautiful while I thought about our launch. Yesterday we discussed about the timeline, and the results look very good. I look forward to see everyone at the meeting!";
+
+    const REWRITES = {
+      professional:
+        "Hello team, this is a draft for our Q3 update. Yesterday, we discussed the launch timeline, and the early results look exceptional. I look forward to seeing everyone at the upcoming meeting.",
+      ielts:
+        "This preliminary draft outlines the Q3 project update. Following yesterday's discussion regarding the launch schedule, the initial outcomes appear remarkably promising. I anticipate meeting with all team members shortly.",
+      concise:
+        "Hi team, here is the Q3 update draft. We finalized the launch timeline yesterday, and results look strong. See you at the meeting.",
+      vietlish:
+        "Hi team, I'm sharing a quick draft of our Q3 update. After going over the timeline yesterday, things are looking really strong. Looking forward to catching up with everyone at the meeting.",
+    };
+
+    const QUIZ_DATA = [
+      {
+        q: "Everyone in the meeting room ___ received a copy of the report.",
+        options: ["have", "has", "are", "were"],
+        answer: 1,
+        explain: "Đại từ bất định 'Everyone' luôn chia ở ngôi số ít → dùng 'has'.",
+      },
+      {
+        q: "If I ___ known about the traffic jam, I would have left earlier.",
+        options: ["would have", "will have", "had", "have"],
+        answer: 2,
+        explain: "Câu điều kiện loại 3 dùng Quá khứ hoàn thành (had + V3) trong mệnh đề 'If', không dùng 'would have'.",
+      },
+      {
+        q: "Could you please tell me ___?",
+        options: [
+          "where is the nearest bank",
+          "where the nearest bank is",
+          "where does the nearest bank",
+          "where are the nearest bank",
+        ],
+        answer: 1,
+        explain: "Trong câu hỏi gián tiếp, giữ trật tự câu khẳng định (chủ ngữ trước động từ).",
+      },
+    ];
+
+    const PRACTICE_TOPICS = {
+      email: {
+        prompt: "Write a short email (40–60 words) updating your manager on project progress and asking for feedback on the deadline.",
+        vocab: ["diligently", "align on", "preliminary", "receiving your feedback", "ahead of schedule"],
+      },
+      ielts: {
+        prompt: "IELTS Task 2: Many people believe remote work improves productivity. Do you agree or disagree? (Intro + 1 body paragraph).",
+        vocab: ["flexibility", "work-life balance", "mitigate commuting stress", "nevertheless", "substantially"],
+      },
+      journal: {
+        prompt: "Daily Journal: Describe a new habit you started recently and how it changed your daily routine.",
+        vocab: ["consistently", "energized", "noticeable impact", "wind down", "stay focused"],
+      },
+    };
+
+    let currentText = BASE_TEXT;
+    let activeIssues = JSON.parse(JSON.stringify(INITIAL_ISSUES));
+    let currentFilter = "all";
+    let focusedIssueId = null;
+    let overlayEnabled = true;
+    let ignoredWords = ["harper-core", "minimax", "UIA", "Tauri", "FortiGate"];
+    let quizIndex = 0;
+    let fixedCount = 142;
+
+    function showToast(msg) {
+      const t = document.getElementById("toast");
+      t.textContent = msg;
+      t.classList.add("show");
+      clearTimeout(t._timer);
+      t._timer = setTimeout(() => t.classList.remove("show"), 2000);
+    }
+
+    function escapeHtml(str) {
+      return str.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+    }
+
+    function renderStudio() {
+      const canvas = document.getElementById("editorCanvas");
+      let html = escapeHtml(currentText);
+
+      activeIssues.forEach((iss) => {
+        const escapedOrig = escapeHtml(iss.original);
+        const cls =
+          iss.type === "ai" ? "err-ai" : iss.type === "vocab" ? "err-vocab" : "err-grammar";
+        const focusedCls = focusedIssueId === iss.id ? " focused" : "";
+        html = html.replace(
+          escapedOrig,
+          `<span class="err-span ${cls}${focusedCls}" data-id="${iss.id}">${escapedOrig}</span>`
+        );
+      });
+      canvas.innerHTML = html;
+
+      canvas.querySelectorAll(".err-span").forEach((el) => {
+        el.addEventListener("click", () => {
+          focusedIssueId = el.dataset.id;
+          renderStudio();
+          const card = document.querySelector(`.issue-card[data-id="${focusedIssueId}"]`);
+          if (card) card.scrollIntoView({ behavior: "smooth", block: "nearest" });
+        });
+      });
+
+      const score = Math.min(100, 100 - activeIssues.length * 6);
+      const cefr = score >= 95 ? "C1" : score >= 85 ? "B2" : "B1";
+      document.getElementById("writingScoreVal").textContent = score;
+      document.getElementById("cefrVal").textContent = cefr;
+      document.getElementById("wordCountLabel").textContent =
+        `${currentText.trim().split(/\s+/).length} words`;
+
+      const navBadge = document.getElementById("navIssueCount");
+      navBadge.textContent = activeIssues.length;
+      navBadge.className = activeIssues.length > 0 ? "nav-count has-issues" : "nav-count";
+
+      const list = document.getElementById("cardsList");
+      const filtered =
+        currentFilter === "all"
+          ? activeIssues
+          : activeIssues.filter((i) => i.type === currentFilter);
+
+      if (filtered.length === 0) {
+        list.innerHTML = `<div class="empty-state">No remaining issues in this view.</div>`;
+        return;
+      }
+
+      list.innerHTML = filtered
+        .map((iss) => {
+          const hiCls = focusedIssueId === iss.id ? " highlighted" : "";
+          return `
+            <div class="issue-card${hiCls}" data-id="${iss.id}">
+              <div class="issue-top">
+                <span class="cat-label"><span class="cat-dot ${iss.type}"></span>${iss.badge}</span>
+                <button class="btn btn-ghost" style="padding:2px 6px;font-size:11.5px;" data-ignore="${iss.id}">Ignore</button>
+              </div>
+              <div class="diff-line">
+                <span class="del-word">${escapeHtml(iss.original)}</span>
+                <span style="color:var(--text-muted);">→</span>
+                <span class="add-word">${escapeHtml(iss.replacement)}</span>
+              </div>
+              <div class="issue-msg">${escapeHtml(iss.message)}</div>
+              <div class="vi-explain" id="vi-${iss.id}">${escapeHtml(iss.vi)}</div>
+              <div class="card-actions">
+                <button class="btn btn-primary" style="padding:4px 10px;font-size:12px;" data-fix="${iss.id}">Apply</button>
+                <button class="btn btn-ghost" style="padding:4px 8px;font-size:12px;" data-toggle-vi="${iss.id}">Giải thích (VI)</button>
+              </div>
+            </div>`;
+        })
+        .join("");
+
+      list.querySelectorAll("[data-fix]").forEach((btn) => {
+        btn.addEventListener("click", () => fixIssue(btn.dataset.fix));
+      });
+      list.querySelectorAll("[data-ignore]").forEach((btn) => {
+        btn.addEventListener("click", () => ignoreIssue(btn.dataset.ignore));
+      });
+      list.querySelectorAll("[data-toggle-vi]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          document.getElementById(`vi-${btn.dataset.toggleVi}`).classList.toggle("open");
+        });
+      });
+    }
+
+    function fixIssue(id) {
+      const idx = activeIssues.findIndex((i) => i.id === id);
+      if (idx === -1) return;
+      const iss = activeIssues[idx];
+      currentText = currentText.replace(iss.original, iss.replacement);
+      activeIssues.splice(idx, 1);
+      fixedCount++;
+      document.getElementById("kpiFixed").textContent = fixedCount;
+      renderStudio();
+      showToast(`Replaced with "${iss.replacement}"`);
+    }
+
+    function ignoreIssue(id) {
+      const idx = activeIssues.findIndex((i) => i.id === id);
+      if (idx === -1) return;
+      const iss = activeIssues[idx];
+      activeIssues.splice(idx, 1);
+      if (!ignoredWords.includes(iss.original)) {
+        ignoredWords.unshift(iss.original);
+        renderDict();
+      }
+      renderStudio();
+      showToast(`Added "${iss.original}" to dictionary`);
+    }
+
+    document.getElementById("acceptAllBtn").addEventListener("click", () => {
+      if (activeIssues.length === 0) return;
+      activeIssues.forEach((iss) => {
+        currentText = currentText.replace(iss.original, iss.replacement);
+        fixedCount++;
+      });
+      activeIssues = [];
+      document.getElementById("kpiFixed").textContent = fixedCount;
+      renderStudio();
+      showToast("All suggestions applied");
+    });
+
+    document.getElementById("resetSampleBtn").addEventListener("click", () => {
+      currentText = BASE_TEXT;
+      activeIssues = JSON.parse(JSON.stringify(INITIAL_ISSUES));
+      focusedIssueId = null;
+      document.getElementById("rewritePreview").classList.remove("show");
+      renderStudio();
+    });
+
+    document.querySelectorAll(".filter-tab").forEach((tab) => {
+      tab.addEventListener("click", () => {
+        document.querySelectorAll(".filter-tab").forEach((t) => t.classList.remove("active"));
+        tab.classList.add("active");
+        currentFilter = tab.dataset.filter;
+        renderStudio();
+      });
+    });
+
+    let selectedTone = null;
+    document.querySelectorAll("[data-tone]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        document.querySelectorAll("[data-tone]").forEach((b) => b.classList.remove("active"));
+        btn.classList.add("active");
+        selectedTone = btn.dataset.tone;
+        document.getElementById("rewritePreviewText").textContent = REWRITES[selectedTone];
+        document.getElementById("rewritePreview").classList.add("show");
+      });
+    });
+
+    document.getElementById("applyRewriteBtn").addEventListener("click", () => {
+      if (!selectedTone) return;
+      currentText = REWRITES[selectedTone];
+      activeIssues = [];
+      document.getElementById("rewritePreview").classList.remove("show");
+      renderStudio();
+      showToast("Rewrite applied");
+    });
+
+    document.getElementById("closeRewriteBtn").addEventListener("click", () => {
+      document.getElementById("rewritePreview").classList.remove("show");
+      document.querySelectorAll("[data-tone]").forEach((b) => b.classList.remove("active"));
+    });
+
+    document.querySelectorAll(".nav-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        document.querySelectorAll(".nav-btn").forEach((b) => b.classList.remove("active"));
+        document.querySelectorAll(".screen").forEach((s) => s.classList.remove("active"));
+        btn.classList.add("active");
+        document.getElementById(`screen-${btn.dataset.screen}`).classList.add("active");
+      });
+    });
+
+    function renderQuiz() {
+      const item = QUIZ_DATA[quizIndex % QUIZ_DATA.length];
+      document.getElementById("quizProgress").textContent =
+        `${(quizIndex % QUIZ_DATA.length) + 1} / ${QUIZ_DATA.length}`;
+      document.getElementById("quizQuestion").textContent = item.q;
+      const fb = document.getElementById("quizFeedback");
+      fb.style.display = "none";
+      document.getElementById("nextQuizBtn").style.display = "none";
+
+      const opts = document.getElementById("quizOptions");
+      opts.innerHTML = item.options
+        .map((opt, idx) => `<button class="quiz-opt" data-idx="${idx}">${opt}</button>`)
+        .join("");
+
+      opts.querySelectorAll(".quiz-opt").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const picked = Number(btn.dataset.idx);
+          opts.querySelectorAll(".quiz-opt").forEach((b, i) => {
+            b.disabled = true;
+            if (i === item.answer) b.classList.add("correct");
+            else if (i === picked) b.classList.add("wrong");
+          });
+          fb.textContent = picked === item.answer ? `Đúng. ${item.explain}` : `Chưa đúng. ${item.explain}`;
+          fb.style.display = "block";
+          document.getElementById("nextQuizBtn").style.display = "inline-flex";
+        });
+      });
+    }
+
+    document.getElementById("nextQuizBtn").addEventListener("click", () => {
+      quizIndex++;
+      renderQuiz();
+    });
+
+    function renderPracticeTopic(key) {
+      const t = PRACTICE_TOPICS[key];
+      document.getElementById("practicePrompt").textContent = t.prompt;
+      const hints = document.getElementById("vocabHints");
+      hints.innerHTML = t.vocab.map((w) => `<button class="chip" data-insert="${w}">+ ${w}</button>`).join("");
+      hints.querySelectorAll("[data-insert]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const ta = document.getElementById("practiceInput");
+          ta.value = `${ta.value.trim()} ${btn.dataset.insert}`;
+          ta.focus();
+        });
+      });
+    }
+
+    document.querySelectorAll("[data-topic]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        document.querySelectorAll("[data-topic]").forEach((b) => b.classList.remove("active"));
+        btn.classList.add("active");
+        renderPracticeTopic(btn.dataset.topic);
+      });
+    });
+
+    document.getElementById("gradePracticeBtn").addEventListener("click", () => {
+      document.getElementById("practiceResult").style.display = "block";
+      document.getElementById("practiceResult").scrollIntoView({ behavior: "smooth" });
+      showToast("Evaluation ready");
+    });
+
+    function syncOverlayUi() {
+      document.getElementById("overlayDot").classList.toggle("paused", !overlayEnabled);
+      document.getElementById("overlayStatusText").textContent = overlayEnabled
+        ? "Overlay Active"
+        : "Overlay Paused";
+      document.getElementById("toggleOverlaySwitch").classList.toggle("on", overlayEnabled);
+    }
+
+    document.getElementById("sidebarOverlayBtn").addEventListener("click", () => {
+      overlayEnabled = !overlayEnabled;
+      syncOverlayUi();
+      showToast(overlayEnabled ? "Overlay enabled" : "Overlay paused");
+    });
+
+    document.getElementById("toggleOverlaySwitch").addEventListener("click", () => {
+      overlayEnabled = !overlayEnabled;
+      syncOverlayUi();
+    });
+
+    document.querySelectorAll("[data-toggle]").forEach((sw) => {
+      sw.addEventListener("click", () => sw.classList.toggle("on"));
+    });
+
+    function renderDict() {
+      const container = document.getElementById("dictTags");
+      container.innerHTML = ignoredWords
+        .map(
+          (w, idx) =>
+            `<span class="dict-tag">${escapeHtml(w)} <button data-rm="${idx}" title="Remove">×</button></span>`
+        )
+        .join("");
+      container.querySelectorAll("[data-rm]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          ignoredWords.splice(Number(btn.dataset.rm), 1);
+          renderDict();
+        });
+      });
+    }
+
+    document.getElementById("addDictBtn").addEventListener("click", () => {
+      const inp = document.getElementById("newDictInput");
+      const val = inp.value.trim();
+      if (!val) return;
+      ignoredWords.unshift(val);
+      inp.value = "";
+      renderDict();
+      showToast(`Added "${val}"`);
+    });
+
+    function applyTheme(value) {
+      document.querySelector('meta[name="color-scheme"]').content = value;
+      try {
+        if (value === "light dark") localStorage.removeItem("color-scheme");
+        else localStorage.setItem("color-scheme", value);
+      } catch {}
+
+      const labelMap = { "light dark": "System", light: "Light", dark: "Dark" };
+      document.getElementById("themeLabel").textContent = labelMap[value] || "System";
+      document.querySelectorAll("#themeSegmented button").forEach((b) => {
+        b.classList.toggle("active", b.dataset.theme === value);
+      });
+    }
+
+    document.querySelectorAll("#themeSegmented button").forEach((btn) => {
+      btn.addEventListener("click", () => applyTheme(btn.dataset.theme));
+    });
+
+    document.getElementById("quickThemeBtn").addEventListener("click", () => {
+      const cur = document.querySelector('meta[name="color-scheme"]').content;
+      const isCurrentlyDark =
+        cur === "dark" ||
+        (cur === "light dark" && window.matchMedia("(prefers-color-scheme: dark)").matches);
+      const target = isCurrentlyDark ? "light" : "dark";
+      const systemIsDark = window.matchMedia("(prefers-color-scheme: dark)").matches;
+      const matchesSystem = (target === "dark") === systemIsDark;
+      applyTheme(matchesSystem ? "light dark" : target);
+    });
+
+    renderStudio();
+    renderQuiz();
+    renderPracticeTopic("email");
+    renderDict();
+    applyTheme(document.querySelector('meta[name="color-scheme"]').content);
+  </script>
+</body>
+</html>

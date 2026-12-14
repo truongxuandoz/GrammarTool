@@ -130,16 +130,27 @@ final class KeyboardTouchSurfaceView: UIView {
         return best
     }
 
-    private func isRolloverCommittable(_ kind: KeyKind) -> Bool {
+    private func isTouchDownImmediate(_ kind: KeyKind) -> Bool {
         switch kind {
-        case .character, .space:
+        case .character(_, let isLetter):
+            return isLetter
+        case .backspace:
             return true
         default:
             return false
         }
     }
 
-    // MARK: - Multi-Touch Handling
+    private func isDeferredArmed(_ kind: KeyKind) -> Bool {
+        switch kind {
+        case .space, .returnKey, .character(_, false):
+            return true
+        default:
+            return false
+        }
+    }
+
+    // MARK: - Multi-Touch Handling (VietTelex KeyCommitQueue architecture: 0ms touchDown letters + armed Space/Return flush)
 
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
         guard isKeySurfaceActive else { return }
@@ -148,11 +159,10 @@ final class KeyboardTouchSurfaceView: UIView {
             let loc = touch.location(in: self)
             guard let target = targetKey(at: loc) else { continue }
 
-            // Native iOS Key Rollover (chronological order, inspired by VietTelex KeyCommitQueue):
-            // Commit any earlier uncommitted letter/space touch immediately so fast two-thumb typing
-            // ("anh␣em") never drops or swaps keystrokes!
+            // Flush any armed Space / punctuation / Return in exact press order BEFORE inserting the new key!
+            // Solves two-thumb "anh␣em" so Space always commits before "e".
             let earlier = activeTouches.values
-                .filter { !$0.committed && !$0.isPopupActive && !$0.isTrackpadActive && !$0.isBackspaceRepeating && isRolloverCommittable($0.target.kind) }
+                .filter { !$0.committed && !$0.isPopupActive && !$0.isTrackpadActive && !$0.isBackspaceRepeating && isDeferredArmed($0.target.kind) }
                 .sorted { $0.startTime < $1.startTime }
             for existing in earlier {
                 existing.cancelTimers()
@@ -165,9 +175,8 @@ final class KeyboardTouchSurfaceView: UIView {
             activeTouches[ObjectIdentifier(touch)] = state
             target.view.backgroundColor = target.pressedBg
 
-            // Native iPhone Backspace: fire first delete IMMEDIATELY on touchDown (0ms),
-            // so fast right-thumb deletes never get missed or reordered with left-thumb letters!
-            if case .backspace = target.kind {
+            // VietTelex 0ms typing: letters and Backspace commit IMMEDIATELY on touchDown!
+            if isTouchDownImmediate(target.kind) {
                 state.committed = true
                 onCommitKey?(target)
             }
@@ -259,7 +268,7 @@ final class KeyboardTouchSurfaceView: UIView {
         switch state.target.kind {
         case .character where state.target.hasVariants:
             let work = DispatchWorkItem { [weak self, weak state] in
-                guard let self, let state, !state.committed else { return }
+                guard let self, let state else { return }
                 let anchor = state.target.view.convert(state.target.view.bounds, to: self)
                 if self.onPopupBegin?(state.target, anchor) == true {
                     state.isPopupActive = true

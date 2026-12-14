@@ -145,14 +145,25 @@ final class KeyboardViewController: UIInputViewController {
     private var composingWord = ""
     private var rawComposingKeys = ""
     private var bypassTelexForWord = false
+    private var lastCommittedWord = ""
+    private var lastCommittedRaw = ""
+    private var lastCommittedBypass = false
+    private var canReEditOnBackspace = false
+    private var popupOpenedOnCommittedLetter = false
     private var needsProxySeed = true
     private var lastKeyInputTime: TimeInterval = 0
     private var fieldPolicy: FieldPolicy = .standard
 
-    private func resetComposingState() {
+    private func resetComposingState(clearReEdit: Bool = true) {
         composingWord = ""
         rawComposingKeys = ""
         bypassTelexForWord = false
+        if clearReEdit {
+            lastCommittedWord = ""
+            lastCommittedRaw = ""
+            lastCommittedBypass = false
+            canReEditOnBackspace = false
+        }
     }
 
     /// VietTelex CompositionSync helper: Unicode-safe (NFC/NFD) check whether host text still ends with `composingWord`.
@@ -428,9 +439,10 @@ final class KeyboardViewController: UIInputViewController {
 
         touchSurface.onPopupBegin = { [weak self] target, anchorInSurface in
             guard let self else { return false }
-            guard case .character(let base, _) = target.kind else { return false }
+            guard case .character(let base, let isLetter) = target.kind else { return false }
             let upper = (self.currentPage == .letters) && (self.isShifted || self.isCapsLocked)
             guard let variants = KeyPopupView.variants(for: base, uppercased: upper) else { return false }
+            self.popupOpenedOnCommittedLetter = isLetter
             let anchorInView = self.touchSurface.convert(anchorInSurface, to: self.view)
             self.triggerHaptic()
             self.selectionHaptic.prepare()
@@ -451,12 +463,22 @@ final class KeyboardViewController: UIInputViewController {
         touchSurface.onPopupEnd = { [weak self] in
             guard let self else { return }
             if let chosen = self.keyPopup.selectedVariant() {
+                if self.popupOpenedOnCommittedLetter {
+                    // Replace the base letter that was inserted on touchDown
+                    if !self.composingWord.isEmpty { self.composingWord.removeLast() }
+                    if !self.rawComposingKeys.isEmpty { self.rawComposingKeys.removeLast() }
+                    self.isProgrammaticEdit = true
+                    self.textDocumentProxy.deleteBackward()
+                    self.isProgrammaticEdit = false
+                }
                 self.insertDirectVariant(chosen)
             }
+            self.popupOpenedOnCommittedLetter = false
             self.keyPopup.dismiss()
         }
 
         touchSurface.onPopupCancel = { [weak self] in
+            self?.popupOpenedOnCommittedLetter = false
             self?.keyPopup.dismiss()
         }
 
@@ -1410,6 +1432,7 @@ final class KeyboardViewController: UIInputViewController {
     private func handleCharacterInput(_ key: String, isLetter: Bool) {
         triggerHaptic()
         lastKeyInputTime = Date().timeIntervalSince1970
+        canReEditOnBackspace = false
 
         if inputLang == .vietnamese && isLetter && !fieldPolicy.isLiteralField {
             // Seed once from proxy ONLY when cursor was moved or Space was deleted after an existing word (e.g. "sư " -> ⌫ -> "r" = "sử")
@@ -1546,7 +1569,17 @@ final class KeyboardViewController: UIInputViewController {
         }
 
         let hadWord = !composingWord.isEmpty
-        resetComposingState()
+        if hadWord {
+            // VietTelex EngineBridge reEditWord: remember committed word in RAM so
+            // pressing Backspace right after Space ("sư " -> ⌫ -> "r" = "sử") re-opens it in 0ms!
+            lastCommittedWord = composingWord
+            lastCommittedRaw = rawComposingKeys
+            lastCommittedBypass = bypassTelexForWord
+            canReEditOnBackspace = true
+        } else {
+            canReEditOnBackspace = false
+        }
+        resetComposingState(clearReEdit: false)
         needsProxySeed = false
 
         if !hadWord && SettingsStore.shared.doubleSpacePeriod && (now - lastSpaceTapTime < 0.32) {
@@ -1639,8 +1672,18 @@ final class KeyboardViewController: UIInputViewController {
         isProgrammaticEdit = true
         textDocumentProxy.deleteBackward()
         isProgrammaticEdit = false
-        // After deleting Space or moving back into a previous word, re-enable Telex seed (e.g. "sư " -> ⌫ -> "r" = "sử")
-        needsProxySeed = true
+
+        // VietTelex reEditWord: deleting the Space right after a committed word immediately
+        // restores it into RAM (0ms, zero stale proxy lag -> "sư " + ⌫ + "r" = "sử"!).
+        if canReEditOnBackspace && !lastCommittedWord.isEmpty {
+            composingWord = lastCommittedWord
+            rawComposingKeys = lastCommittedRaw
+            bypassTelexForWord = lastCommittedBypass
+            canReEditOnBackspace = false
+            needsProxySeed = false
+        } else {
+            needsProxySeed = true
+        }
         updateAutoShift()
     }
 

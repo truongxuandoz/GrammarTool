@@ -143,8 +143,16 @@ final class KeyboardViewController: UIInputViewController {
     private var lastWasLandscape = false
     private var appliedDefaultLang = ""
     private var composingWord = ""
+    private var rawComposingKeys = ""
+    private var bypassTelexForWord = false
     private var needsProxySeed = true
     private var lastKeyInputTime: TimeInterval = 0
+
+    private func resetComposingState() {
+        composingWord = ""
+        rawComposingKeys = ""
+        bypassTelexForWord = false
+    }
 
     private var offlineDebounceItem: DispatchWorkItem?
     private var aiDebounceItem: DispatchWorkItem?
@@ -248,9 +256,11 @@ final class KeyboardViewController: UIInputViewController {
     override func textDidChange(_ textInput: UITextInput?) {
         super.textDidChange(textInput)
         if isProgrammaticEdit { return }
+        // Safari WKWebView echoes textDidChange asynchronously (up to ~400ms); never wipe composingWord mid-word!
         let now = Date().timeIntervalSince1970
-        if now - lastKeyInputTime < 0.25 { return }
-        composingWord = ""
+        if now - lastKeyInputTime < 0.45 { return }
+        if !composingWord.isEmpty && currentWordBeforeCursor() == composingWord { return }
+        resetComposingState()
         needsProxySeed = true
         updateAutoShift()
         if inputLang == .english {
@@ -262,8 +272,9 @@ final class KeyboardViewController: UIInputViewController {
     override func selectionDidChange(_ textInput: UITextInput?) {
         super.selectionDidChange(textInput)
         let now = Date().timeIntervalSince1970
-        if now - lastKeyInputTime >= 0.25 {
-            composingWord = ""
+        if now - lastKeyInputTime >= 0.45 {
+            if !composingWord.isEmpty && currentWordBeforeCursor() == composingWord { return }
+            resetComposingState()
             needsProxySeed = true
         }
     }
@@ -1381,26 +1392,19 @@ final class KeyboardViewController: UIInputViewController {
             if composingWord.isEmpty && needsProxySeed {
                 let lower = key.lowercased()
                 if "sfrxjwaeođd".contains(lower) {
-                    composingWord = currentWordBeforeCursor()
+                    let existing = currentWordBeforeCursor()
+                    composingWord = existing
+                    rawComposingKeys = existing
                 }
             }
             needsProxySeed = false
 
-            if let result = VietnameseTelex.process(word: composingWord, key: key) {
-                if result.deleteCount <= composingWord.count {
-                    composingWord.removeLast(result.deleteCount)
-                } else {
-                    composingWord = ""
-                }
-                composingWord.append(result.replacement)
-
+            if bypassTelexForWord {
+                composingWord.append(key)
+                rawComposingKeys.append(key)
                 isProgrammaticEdit = true
-                for _ in 0..<result.deleteCount {
-                    textDocumentProxy.deleteBackward()
-                }
-                textDocumentProxy.insertText(result.replacement)
+                textDocumentProxy.insertText(key)
                 isProgrammaticEdit = false
-
                 if isShifted && !isCapsLocked {
                     isShifted = false
                     updateShiftVisuals()
@@ -1408,10 +1412,59 @@ final class KeyboardViewController: UIInputViewController {
                 return
             }
 
-            composingWord.append(key)
-            isProgrammaticEdit = true
-            textDocumentProxy.insertText(key)
-            isProgrammaticEdit = false
+            let nextRaw = rawComposingKeys + key
+            let telexResult = VietnameseTelex.process(word: composingWord, key: key)
+            let candidateWord: String
+            if let res = telexResult {
+                let prefixLen = max(0, composingWord.count - res.deleteCount)
+                candidateWord = String(composingWord.prefix(prefixLen)) + res.replacement
+            } else {
+                candidateWord = composingWord + key
+            }
+
+            // Smart English-in-VI Auto-Restore (EVKey/UniKey style):
+            // If the word is structurally impossible in Vietnamese (e.g. facebook, google, safari, server, browser),
+            // automatically restore raw English letters and disable Telex for the rest of this word!
+            if !VietnameseTelex.isValidVietnameseSyllablePrefix(candidateWord) {
+                bypassTelexForWord = true
+                if composingWord != rawComposingKeys,
+                   let restoreDiff = VietnameseTelex.minimalDiffStrings(original: composingWord, updated: nextRaw) {
+                    isProgrammaticEdit = true
+                    for _ in 0..<restoreDiff.deleteCount {
+                        textDocumentProxy.deleteBackward()
+                    }
+                    textDocumentProxy.insertText(restoreDiff.replacement)
+                    isProgrammaticEdit = false
+                } else {
+                    isProgrammaticEdit = true
+                    textDocumentProxy.insertText(key)
+                    isProgrammaticEdit = false
+                }
+                composingWord = nextRaw
+                rawComposingKeys = nextRaw
+                if isShifted && !isCapsLocked {
+                    isShifted = false
+                    updateShiftVisuals()
+                }
+                return
+            }
+
+            if let res = telexResult {
+                composingWord = candidateWord
+                rawComposingKeys = nextRaw
+                isProgrammaticEdit = true
+                for _ in 0..<res.deleteCount {
+                    textDocumentProxy.deleteBackward()
+                }
+                textDocumentProxy.insertText(res.replacement)
+                isProgrammaticEdit = false
+            } else {
+                composingWord.append(key)
+                rawComposingKeys = nextRaw
+                isProgrammaticEdit = true
+                textDocumentProxy.insertText(key)
+                isProgrammaticEdit = false
+            }
 
             if isShifted && !isCapsLocked {
                 isShifted = false
@@ -1422,11 +1475,12 @@ final class KeyboardViewController: UIInputViewController {
 
         if isLetter {
             composingWord.append(key)
+            rawComposingKeys.append(key)
         } else {
             if ".,!?;:".contains(key) {
                 _ = tryExpandComposingShortcut()
             }
-            composingWord = ""
+            resetComposingState()
         }
 
         isProgrammaticEdit = true
@@ -1476,7 +1530,7 @@ final class KeyboardViewController: UIInputViewController {
         }
 
         let hadWord = !composingWord.isEmpty
-        composingWord = ""
+        resetComposingState()
         needsProxySeed = false
 
         if !hadWord && SettingsStore.shared.doubleSpacePeriod && (now - lastSpaceTapTime < 0.32) {
@@ -1521,7 +1575,7 @@ final class KeyboardViewController: UIInputViewController {
         triggerHaptic()
         lastKeyInputTime = Date().timeIntervalSince1970
         _ = tryExpandComposingShortcut()
-        composingWord = ""
+        resetComposingState()
         needsProxySeed = false
         isProgrammaticEdit = true
         textDocumentProxy.insertText("\n")
@@ -1552,6 +1606,12 @@ final class KeyboardViewController: UIInputViewController {
         lastKeyInputTime = Date().timeIntervalSince1970
         if !composingWord.isEmpty {
             composingWord.removeLast()
+            if !rawComposingKeys.isEmpty {
+                rawComposingKeys.removeLast()
+            }
+            if composingWord.isEmpty {
+                resetComposingState()
+            }
             isProgrammaticEdit = true
             textDocumentProxy.deleteBackward()
             isProgrammaticEdit = false

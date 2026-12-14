@@ -276,4 +276,64 @@ final class VietnameseTelex {
         let c = variants[tone.rawValue]
         return isUpper ? Character(c.uppercased()) : c
     }
+
+    // MARK: - Smart Vietnamese Syllable Validator (Auto-Restore English Words in VI Mode)
+
+    private static let validOnsets: Set<String> = [
+        "", "b", "c", "d", "đ", "g", "h", "k", "l", "m", "n", "p", "q", "r", "s", "t", "v", "x",
+        "ch", "gh", "gi", "kh", "ng", "nh", "ph", "qu", "th", "tr", "ngh"
+    ]
+
+    private static let validCodas: Set<String> = [
+        "", "c", "m", "n", "p", "t", "ch", "ng", "nh"
+    ]
+
+    /// Returns `true` if `word` has a valid Vietnamese syllable structure (or valid prefix of one).
+    /// Immediately rejects English onsets (`f, j, w, z, br, cl, sp, st, sh, ...`), invalid codas (`g, l, r, s, v, k, ...`),
+    /// and multi-syllable words (`[onset][vowels][coda][vowels]`).
+    static func isValidVietnameseSyllablePrefix(_ word: String) -> Bool {
+        guard !word.isEmpty else { return true }
+        let chars = Array(word.lowercased())
+        var idx = 0
+
+        // 1. Parse onset (leading consonants; `qu` consumes `u` as part of onset)
+        var onset = ""
+        while idx < chars.count && decompose(chars[idx]) == nil {
+            onset.append(chars[idx])
+            idx += 1
+        }
+        if onset == "q" && idx < chars.count && chars[idx] == "u" {
+            onset = "qu"
+            idx += 1
+        }
+        guard validOnsets.contains(onset) else { return false }
+
+        // If only onset so far (no vowels yet), it's a valid prefix
+        if idx >= chars.count { return true }
+
+        // 2. Parse vowel nucleus (1 to 3 Vietnamese vowels)
+        var vowelCount = 0
+        while idx < chars.count && decompose(chars[idx]) != nil {
+            vowelCount += 1
+            idx += 1
+        }
+        if vowelCount == 0 || vowelCount > 3 { return false }
+
+        // 3. Parse coda (optional trailing consonants; NO vowels allowed after coda!)
+        var coda = ""
+        while idx < chars.count {
+            if decompose(chars[idx]) != nil {
+                // Second vowel group after a coda -> multi-syllable foreign/English word!
+                return false
+            }
+            coda.append(chars[idx])
+            idx += 1
+        }
+        return validCodas.contains(coda)
+    }
+
+    /// Computes minimal `(deleteCount, replacement)` between two arbitrary strings.
+    static func minimalDiffStrings(original: String, updated: String) -> (deleteCount: Int, replacement: String)? {
+        minimalDiff(original: Array(original), updated: Array(updated))
+    }
 }

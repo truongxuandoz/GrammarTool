@@ -165,6 +165,13 @@ final class KeyboardTouchSurfaceView: UIView {
             activeTouches[ObjectIdentifier(touch)] = state
             target.view.backgroundColor = target.pressedBg
 
+            // Native iPhone Backspace: fire first delete IMMEDIATELY on touchDown (0ms),
+            // so fast right-thumb deletes never get missed or reordered with left-thumb letters!
+            if case .backspace = target.kind {
+                state.committed = true
+                onCommitKey?(target)
+            }
+
             scheduleLongPressIfNeeded(for: state)
         }
     }
@@ -273,7 +280,7 @@ final class KeyboardTouchSurfaceView: UIView {
 
         case .backspace:
             let work = DispatchWorkItem { [weak self, weak state] in
-                guard let self, let state, !state.committed else { return }
+                guard let self, let state else { return }
                 state.isBackspaceRepeating = true
                 self.onBackspaceRepeatTick?()
                 state.backspaceTimer = Timer.scheduledTimer(withTimeInterval: 0.075, repeats: true) { [weak self] _ in
@@ -281,7 +288,7 @@ final class KeyboardTouchSurfaceView: UIView {
                 }
             }
             state.longPressWork = work
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.35, execute: work)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.38, execute: work)
 
         default:
             break

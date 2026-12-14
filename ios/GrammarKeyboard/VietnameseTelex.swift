@@ -120,8 +120,9 @@ final class VietnameseTelex {
             for i in stride(from: out.count - 1, through: 1, by: -1) {
                 if let prev = decompose(out[i - 1]), let curr = decompose(out[i]) {
                     if prev.base == "u" && (curr.base == "o" || curr.base == "ô") {
-                        out[i - 1] = compose(base: "ư", tone: prev.tone, isUpper: prev.isUpper)
-                        out[i] = compose(base: "ơ", tone: curr.tone, isUpper: curr.isUpper)
+                        let carriedTone = (curr.tone != .none) ? curr.tone : prev.tone
+                        out[i - 1] = compose(base: "ư", tone: .none, isUpper: prev.isUpper)
+                        out[i] = compose(base: "ơ", tone: carriedTone, isUpper: curr.isUpper)
                         return out
                     }
                     // Undo `ươ` + `w` -> `uow`

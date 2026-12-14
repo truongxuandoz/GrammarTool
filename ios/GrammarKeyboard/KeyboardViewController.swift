@@ -162,19 +162,7 @@ final class KeyboardViewController: UIInputViewController {
         return before.hasSuffix(composingWord)
     }
 
-    /// Fail-safe before `deleteBackward × N` (prevents Safari WebView over-deletion when host drifted).
-    private func safeDeleteAndInsert(expectedSuffix: String, deleteCount: Int, replacement: String) {
-        if deleteCount >= 2,
-           let before = textDocumentProxy.documentContextBeforeInput,
-           !before.isEmpty,
-           !before.hasSuffix(expectedSuffix) {
-            // Host text drifted (e.g., Safari WKWebView moved cursor or dropped an edit):
-            // avoid over-deleting user text; re-sync to host's actual word.
-            let actual = currentWordBeforeCursor()
-            composingWord = actual
-            rawComposingKeys = actual
-            return
-        }
+    private func applyDiff(deleteCount: Int, replacement: String) {
         isProgrammaticEdit = true
         for _ in 0..<deleteCount {
             textDocumentProxy.deleteBackward()
@@ -1424,10 +1412,10 @@ final class KeyboardViewController: UIInputViewController {
         lastKeyInputTime = Date().timeIntervalSince1970
 
         if inputLang == .vietnamese && isLetter && !fieldPolicy.isLiteralField {
-            // Seed once from proxy ONLY when cursor was externally moved after an existing word
+            // Seed once from proxy ONLY when cursor was moved or Space was deleted after an existing word (e.g. "sư " -> ⌫ -> "r" = "sử")
             if composingWord.isEmpty && needsProxySeed {
                 let lower = key.lowercased()
-                if "sfrxjwaeođd".contains(lower) {
+                if "sfrxjzwaeođd".contains(lower) {
                     let existing = currentWordBeforeCursor()
                     composingWord = existing
                     rawComposingKeys = existing
@@ -1465,10 +1453,9 @@ final class KeyboardViewController: UIInputViewController {
                 bypassTelexForWord = true
                 if composingWord != rawComposingKeys,
                    let restoreDiff = VietnameseTelex.minimalDiffStrings(original: composingWord, updated: nextRaw) {
-                    let prevWord = composingWord
                     composingWord = nextRaw
                     rawComposingKeys = nextRaw
-                    safeDeleteAndInsert(expectedSuffix: prevWord, deleteCount: restoreDiff.deleteCount, replacement: restoreDiff.replacement)
+                    applyDiff(deleteCount: restoreDiff.deleteCount, replacement: restoreDiff.replacement)
                 } else {
                     composingWord = nextRaw
                     rawComposingKeys = nextRaw
@@ -1484,10 +1471,9 @@ final class KeyboardViewController: UIInputViewController {
             }
 
             if let res = telexResult {
-                let prevWord = composingWord
                 composingWord = candidateWord
                 rawComposingKeys = nextRaw
-                safeDeleteAndInsert(expectedSuffix: prevWord, deleteCount: res.deleteCount, replacement: res.replacement)
+                applyDiff(deleteCount: res.deleteCount, replacement: res.replacement)
             } else {
                 composingWord.append(key)
                 rawComposingKeys = nextRaw
@@ -1653,6 +1639,8 @@ final class KeyboardViewController: UIInputViewController {
         isProgrammaticEdit = true
         textDocumentProxy.deleteBackward()
         isProgrammaticEdit = false
+        // After deleting Space or moving back into a previous word, re-enable Telex seed (e.g. "sư " -> ⌫ -> "r" = "sử")
+        needsProxySeed = true
         updateAutoShift()
     }
 

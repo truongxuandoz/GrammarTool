@@ -371,10 +371,14 @@ final class KeyboardViewController: UIInputViewController {
                 self.handleShiftTap()
             case .modeSwitch:
                 self.triggerHaptic()
+                self.commitMarkedTextIfNeeded()
+                self.composingWord = ""
                 self.currentPage = (self.currentPage == .letters) ? .numbers : .letters
                 self.rebuildKeyRows()
             case .symbolsSwitch:
                 self.triggerHaptic()
+                self.commitMarkedTextIfNeeded()
+                self.composingWord = ""
                 self.currentPage = (self.currentPage == .numbers) ? .symbols : .numbers
                 self.rebuildKeyRows()
             case .emoji:
@@ -537,6 +541,7 @@ final class KeyboardViewController: UIInputViewController {
 
     private func handleStatusBadgeTap() {
         triggerHaptic()
+        commitMarkedTextIfNeeded()
         composingWord = ""
         if currentPage == .suggestions {
             currentPage = .letters
@@ -579,6 +584,7 @@ final class KeyboardViewController: UIInputViewController {
         toolbarStack.addArrangedSubview(makeToolbarPill(title: "", symbol: "slider.horizontal.3", style: .subtle) { [weak self] in
             guard let self else { return }
             self.triggerHaptic()
+            self.commitMarkedTextIfNeeded()
             self.composingWord = ""
             self.currentPage = (self.currentPage == .quickSettings) ? .letters : .quickSettings
             self.rebuildKeyRows()
@@ -1581,6 +1587,9 @@ final class KeyboardViewController: UIInputViewController {
         if isMarkingWord && !composingWord.isEmpty {
             composingWord.removeLast()
             applyMarkedWord(composingWord)
+            if composingWord.isEmpty {
+                updateAutoShift()
+            }
             return
         }
         if !composingWord.isEmpty {

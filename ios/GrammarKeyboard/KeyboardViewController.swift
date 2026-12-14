@@ -291,7 +291,16 @@ final class KeyboardViewController: UIInputViewController {
         let now = Date().timeIntervalSince1970
         if now - lastKeyInputTime < 0.45 { return }
         if hostContextMatchesComposing() { return }
-        resetComposingState()
+        // Preserve RAM reEditWord ("sư " -> pause -> ⌫ -> r = "sử") if host still ends with lastCommittedWord + space
+        let keepReEdit: Bool
+        if canReEditOnBackspace, !lastCommittedWord.isEmpty,
+           let before = textDocumentProxy.documentContextBeforeInput,
+           before.hasSuffix(lastCommittedWord + " ") {
+            keepReEdit = true
+        } else {
+            keepReEdit = false
+        }
+        resetComposingState(clearReEdit: !keepReEdit)
         needsProxySeed = true
         updateAutoShift()
         if inputLang == .english && !fieldPolicy.shouldDisableGrammarCheck {
@@ -305,7 +314,15 @@ final class KeyboardViewController: UIInputViewController {
         let now = Date().timeIntervalSince1970
         if now - lastKeyInputTime >= 0.45 {
             if hostContextMatchesComposing() { return }
-            resetComposingState()
+            let keepReEdit: Bool
+            if canReEditOnBackspace, !lastCommittedWord.isEmpty,
+               let before = textDocumentProxy.documentContextBeforeInput,
+               before.hasSuffix(lastCommittedWord + " ") {
+                keepReEdit = true
+            } else {
+                keepReEdit = false
+            }
+            resetComposingState(clearReEdit: !keepReEdit)
             needsProxySeed = true
         }
     }

@@ -56,6 +56,7 @@ final class KeyboardTouchSurfaceView: UIView {
     private var activeTouches: [ObjectIdentifier: ActiveTouch] = [:]
 
     var onCommitKey: ((KeyTarget) -> Void)?
+    var letterPriorProvider: (() -> ((Character) -> Float?)?)?
     var onPopupBegin: ((KeyTarget, CGRect) -> Bool)?
     var onPopupMove: ((CGPoint) -> Void)?
     var onPopupEnd: (() -> Void)?
@@ -106,28 +107,49 @@ final class KeyboardTouchSurfaceView: UIView {
         return super.hitTest(point, with: event)
     }
 
-    private func targetKey(at point: CGPoint) -> KeyTarget? {
+    private func targetKey(at point: CGPoint, allowBoundaryPrior: Bool = false) -> KeyTarget? {
+        guard !keyTargets.isEmpty else { return nil }
+        let rects = keyTargets.map { $0.view.convert($0.view.bounds, to: self) }
+
         // 1. Direct hit
-        for target in keyTargets {
-            let rect = target.view.convert(target.view.bounds, to: self)
-            if rect.contains(point) {
-                return target
-            }
+        var nearestIdx: Int?
+        for i in rects.indices where rects[i].contains(point) {
+            nearestIdx = i
+            break
         }
         // 2. Nearest key across inter-key gaps (zero dead zone)
-        var best: KeyTarget?
-        var bestDistSq: CGFloat = 24 * 24
-        for target in keyTargets {
-            let rect = target.view.convert(target.view.bounds, to: self)
-            let dx = max(rect.minX - point.x, 0, point.x - rect.maxX)
-            let dy = max(rect.minY - point.y, 0, point.y - rect.maxY)
-            let dSq = dx * dx + dy * dy
-            if dSq < bestDistSq {
-                bestDistSq = dSq
-                best = target
+        if nearestIdx == nil {
+            var bestDistSq: CGFloat = 24 * 24
+            for i in rects.indices {
+                let rect = rects[i]
+                let dx = max(rect.minX - point.x, 0, point.x - rect.maxX)
+                let dy = max(rect.minY - point.y, 0, point.y - rect.maxY)
+                let dSq = dx * dx + dy * dy
+                if dSq < bestDistSq {
+                    bestDistSq = dSq
+                    nearestIdx = i
+                }
             }
         }
-        return best
+        guard let idx = nearestIdx else { return nil }
+
+        // 3. Boundary-only contextual disambiguation (VietTelex TouchTarget):
+        //    - Center/core of any key ALWAYS wins.
+        //    - Non-letter keys (⌫, Shift, Space, 123, Emoji, Return) map to `nil` and NEVER participate.
+        if allowBoundaryPrior,
+           case .character(_, true) = keyTargets[idx].kind,
+           let prior = letterPriorProvider?() {
+            let keys: [Character?] = keyTargets.map { target in
+                if case .character(let base, true) = target.kind {
+                    return base.first
+                }
+                return nil
+            }
+            let chosen = TouchTarget.choose(point, rects: rects, keys: keys, nearest: idx, prior: prior)
+            return keyTargets[chosen]
+        }
+
+        return keyTargets[idx]
     }
 
     private func isTouchDownImmediate(_ kind: KeyKind) -> Bool {
@@ -157,10 +179,8 @@ final class KeyboardTouchSurfaceView: UIView {
 
         for touch in touches {
             let loc = touch.location(in: self)
-            guard let target = targetKey(at: loc) else { continue }
 
-            // Flush any armed Space / punctuation / Return in exact press order BEFORE inserting the new key!
-            // Solves two-thumb "anh␣em" so Space always commits before "e".
+            // Flush any armed Space / punctuation / Return FIRST so the boundary prior sees the post-flush state!
             let earlier = activeTouches.values
                 .filter { !$0.committed && !$0.isPopupActive && !$0.isTrackpadActive && !$0.isBackspaceRepeating && isDeferredArmed($0.target.kind) }
                 .sorted { $0.startTime < $1.startTime }
@@ -170,6 +190,8 @@ final class KeyboardTouchSurfaceView: UIView {
                 existing.target.view.backgroundColor = existing.target.normalBg
                 onCommitKey?(existing.target)
             }
+
+            guard let target = targetKey(at: loc, allowBoundaryPrior: true) else { continue }
 
             let state = ActiveTouch(target: target, startPoint: loc)
             activeTouches[ObjectIdentifier(touch)] = state

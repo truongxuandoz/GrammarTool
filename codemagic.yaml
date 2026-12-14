@@ -13,6 +13,16 @@ workflows:
           if ! command -v xcodegen >/dev/null 2>&1; then
             brew install xcodegen
           fi
+      - name: Run Keyboard Core unit tests (Telex matrix, CompositionSync, TouchTarget)
+        script: |
+          swiftc \
+            ios/GrammarKeyboard/VietnameseTelex.swift \
+            ios/GrammarKeyboard/CompositionSync.swift \
+            ios/GrammarKeyboard/TouchTarget.swift \
+            ios/Tests/main.swift \
+            -o build_tests
+          ./build_tests
+          rm -f build_tests
       - name: Generate Xcode project
         script: |
           cd ios

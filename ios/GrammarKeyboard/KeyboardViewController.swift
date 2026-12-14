@@ -69,11 +69,9 @@ final class KeyboardViewController: UIInputViewController {
         picker.onSelectEmoji = { [weak self] emoji in
             guard let self else { return }
             self.triggerHaptic()
-            self.composingWord = ""
+            self.resetComposingState()
             self.lastKeyInputTime = Date().timeIntervalSince1970
-            self.isProgrammaticEdit = true
-            self.textDocumentProxy.insertText(emoji)
-            self.isProgrammaticEdit = false
+            self.mirrorInsert(emoji)
         }
         picker.onTapABC = { [weak self] in
             self?.triggerHaptic()
@@ -153,6 +151,7 @@ final class KeyboardViewController: UIInputViewController {
     private var needsProxySeed = true
     private var lastKeyInputTime: TimeInterval = 0
     private var fieldPolicy: FieldPolicy = .standard
+    private var hostMirror = HostMirror()
 
     private func resetComposingState(clearReEdit: Bool = true) {
         composingWord = ""
@@ -166,20 +165,59 @@ final class KeyboardViewController: UIInputViewController {
         }
     }
 
-    /// VietTelex CompositionSync helper: Unicode-safe (NFC/NFD) check whether host text still ends with `composingWord`.
-    private func hostContextMatchesComposing() -> Bool {
-        guard !composingWord.isEmpty else { return false }
-        guard let before = textDocumentProxy.documentContextBeforeInput else { return false }
-        return before.hasSuffix(composingWord)
+    /// Effective text before cursor: uses `HostMirror.belief` when the host (Safari/Messenger/Notes)
+    /// is lagging behind our own recent edits, otherwise reads `textDocumentProxy` directly.
+    private func effectiveContextBeforeInput() -> String? {
+        let now = ProcessInfo.processInfo.systemUptime
+        if let mirrored = hostMirror.overrideContext(now: now) {
+            return mirrored
+        }
+        return textDocumentProxy.documentContextBeforeInput
     }
 
-    private func applyDiff(deleteCount: Int, replacement: String) {
+    private func mirrorInsert(_ text: String) {
+        let now = ProcessInfo.processInfo.systemUptime
+        hostMirror.willEdit { self.textDocumentProxy.documentContextBeforeInput }
+        isProgrammaticEdit = true
+        textDocumentProxy.insertText(text)
+        isProgrammaticEdit = false
+        hostMirror.inserted(text, now: now)
+    }
+
+    private func mirrorDeleteBackward() {
+        let now = ProcessInfo.processInfo.systemUptime
+        hostMirror.willEdit { self.textDocumentProxy.documentContextBeforeInput }
+        isProgrammaticEdit = true
+        textDocumentProxy.deleteBackward()
+        isProgrammaticEdit = false
+        hostMirror.deletedBackward(now: now)
+    }
+
+    /// Safe multi-char diff using `CompositionSync.canDelete` + `HostMirror`:
+    /// - During rapid typing, `effectiveContextBeforeInput()` uses `HostMirror.belief` (never falsely aborts).
+    /// - If the user moved the cursor to another word, `canDelete` returns `false` and blocks over-deletion.
+    @discardableResult
+    private func applyVerifiedDiff(expected: String, deleteCount: Int, replacement: String) -> Bool {
+        guard CompositionSync.canDelete(deleteCount, expected: expected, context: { self.effectiveContextBeforeInput() }) else {
+            // Host text does not end with `expected` -> never delete across the wrong word!
+            resetComposingState()
+            hostMirror.invalidate()
+            needsProxySeed = true
+            return false
+        }
+        let now = ProcessInfo.processInfo.systemUptime
+        hostMirror.willEdit { self.textDocumentProxy.documentContextBeforeInput }
         isProgrammaticEdit = true
         for _ in 0..<deleteCount {
             textDocumentProxy.deleteBackward()
+            hostMirror.deletedBackward(now: now)
         }
-        textDocumentProxy.insertText(replacement)
+        if !replacement.isEmpty {
+            textDocumentProxy.insertText(replacement)
+            hostMirror.inserted(replacement, now: now)
+        }
         isProgrammaticEdit = false
+        return true
     }
 
     private var offlineDebounceItem: DispatchWorkItem?
@@ -233,6 +271,7 @@ final class KeyboardViewController: UIInputViewController {
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
         needsProxySeed = true
+        hostMirror.invalidate()
         resetComposingState()
         fieldPolicy = FieldPolicy(proxy: textDocumentProxy)
         syncSettingsFromStore()
@@ -286,20 +325,34 @@ final class KeyboardViewController: UIInputViewController {
         super.textDidChange(textInput)
         if isProgrammaticEdit { return }
         fieldPolicy = FieldPolicy(proxy: textDocumentProxy)
-        // VietTelex CompositionSync: Safari WKWebView echoes textDidChange asynchronously;
-        // never wipe composingWord if host text still ends with it (Unicode NFC/NFD-safe).
-        let now = Date().timeIntervalSince1970
-        if now - lastKeyInputTime < 0.45 { return }
-        if hostContextMatchesComposing() { return }
-        // Preserve RAM reEditWord ("sư " -> pause -> ⌫ -> r = "sử") if host still ends with lastCommittedWord + space
+
+        let now = ProcessInfo.processInfo.systemUptime
+        let rawCtx = textDocumentProxy.documentContextBeforeInput
+        let selected = textDocumentProxy.selectedText
+        let report = hostMirror.hostReported(rawCtx, now: now)
+
+        // If HostMirror confirms this callback is a delayed echo of our own fast edits, keep composing state intact.
+        if report.isDelayedEcho && (selected == nil || selected?.isEmpty == true) {
+            return
+        }
+
+        // Otherwise inspect the effective context with CompositionSync.verdict (no blind timer!)
+        let verdict = CompositionSync.verdict(context: report.effective, composed: composingWord, selectedText: selected)
+        if verdict == .keep {
+            return
+        }
+
+        // Preserve RAM reEditWord ("sư " -> pause -> ⌫ -> r = "sử") ONLY when host still ends with lastCommittedWord + space
         let keepReEdit: Bool
         if canReEditOnBackspace, !lastCommittedWord.isEmpty,
-           let before = textDocumentProxy.documentContextBeforeInput,
-           before.hasSuffix(lastCommittedWord + " ") {
+           (selected == nil || selected?.isEmpty == true),
+           let ctx = report.effective,
+           ctx.hasSuffix(lastCommittedWord + " ") {
             keepReEdit = true
         } else {
             keepReEdit = false
         }
+
         resetComposingState(clearReEdit: !keepReEdit)
         needsProxySeed = true
         updateAutoShift()
@@ -311,20 +364,32 @@ final class KeyboardViewController: UIInputViewController {
 
     override func selectionDidChange(_ textInput: UITextInput?) {
         super.selectionDidChange(textInput)
-        let now = Date().timeIntervalSince1970
-        if now - lastKeyInputTime >= 0.45 {
-            if hostContextMatchesComposing() { return }
-            let keepReEdit: Bool
-            if canReEditOnBackspace, !lastCommittedWord.isEmpty,
-               let before = textDocumentProxy.documentContextBeforeInput,
-               before.hasSuffix(lastCommittedWord + " ") {
-                keepReEdit = true
-            } else {
-                keepReEdit = false
-            }
-            resetComposingState(clearReEdit: !keepReEdit)
-            needsProxySeed = true
+        if isProgrammaticEdit { return }
+        let now = ProcessInfo.processInfo.systemUptime
+        let rawCtx = textDocumentProxy.documentContextBeforeInput
+        let selected = textDocumentProxy.selectedText
+        let report = hostMirror.hostReported(rawCtx, now: now)
+
+        if report.isDelayedEcho && (selected == nil || selected?.isEmpty == true) {
+            return
         }
+
+        let verdict = CompositionSync.verdict(context: report.effective, composed: composingWord, selectedText: selected)
+        if verdict == .keep {
+            return
+        }
+
+        let keepReEdit: Bool
+        if canReEditOnBackspace, !lastCommittedWord.isEmpty,
+           (selected == nil || selected?.isEmpty == true),
+           let ctx = report.effective,
+           ctx.hasSuffix(lastCommittedWord + " ") {
+            keepReEdit = true
+        } else {
+            keepReEdit = false
+        }
+        resetComposingState(clearReEdit: !keepReEdit)
+        needsProxySeed = true
     }
 
     private func triggerHaptic() {
@@ -422,6 +487,15 @@ final class KeyboardViewController: UIInputViewController {
     }
 
     private func wireTouchSurfaceCallbacks() {
+        touchSurface.letterPriorProvider = { [weak self] in
+            guard let self else { return nil }
+            return TouchTarget.telexBoundaryPrior(
+                composingWord: self.composingWord,
+                isVietnamese: self.inputLang == .vietnamese && !self.fieldPolicy.isLiteralField,
+                bypassTelex: self.bypassTelexForWord
+            )
+        }
+
         touchSurface.onCommitKey = { [weak self] target in
             guard let self else { return }
             switch target.kind {
@@ -484,9 +558,7 @@ final class KeyboardViewController: UIInputViewController {
                     // Replace the base letter that was inserted on touchDown
                     if !self.composingWord.isEmpty { self.composingWord.removeLast() }
                     if !self.rawComposingKeys.isEmpty { self.rawComposingKeys.removeLast() }
-                    self.isProgrammaticEdit = true
-                    self.textDocumentProxy.deleteBackward()
-                    self.isProgrammaticEdit = false
+                    self.mirrorDeleteBackward()
                 }
                 self.insertDirectVariant(chosen)
             }
@@ -502,7 +574,8 @@ final class KeyboardViewController: UIInputViewController {
         touchSurface.onTrackpadBegin = { [weak self] startInSurface in
             guard let self else { return }
             self.isTrackpadActive = true
-            self.composingWord = ""
+            self.resetComposingState()
+            self.hostMirror.invalidate()
             self.needsProxySeed = true
             self.trackpadLastX = startInSurface.x
             self.spaceButton?.backgroundColor = self.letterKeyPressedBg
@@ -545,12 +618,10 @@ final class KeyboardViewController: UIInputViewController {
 
         touchSurface.onBackspaceRepeatTick = { [weak self] in
             guard let self else { return }
-            self.composingWord = ""
+            self.resetComposingState()
             self.needsProxySeed = true
             self.lastKeyInputTime = Date().timeIntervalSince1970
-            self.isProgrammaticEdit = true
-            self.textDocumentProxy.deleteBackward()
-            self.isProgrammaticEdit = false
+            self.mirrorDeleteBackward()
         }
 
         touchSurface.onBackspaceRepeatEnd = { [weak self] in
@@ -1353,12 +1424,11 @@ final class KeyboardViewController: UIInputViewController {
         let isLetter = text.first?.isLetter == true
         if isLetter {
             composingWord.append(text)
+            rawComposingKeys.append(text)
         } else {
-            composingWord = ""
+            resetComposingState()
         }
-        isProgrammaticEdit = true
-        textDocumentProxy.insertText(text)
-        isProgrammaticEdit = false
+        mirrorInsert(text)
         if isShifted && !isCapsLocked && isLetter {
             isShifted = false
             updateShiftVisuals()
@@ -1434,16 +1504,11 @@ final class KeyboardViewController: UIInputViewController {
               let expanded = SettingsStore.shared.expandShortcut(composingWord) else {
             return false
         }
-        let deleteCount = composingWord.count
-        composingWord = ""
+        let expected = composingWord
         lastKeyInputTime = Date().timeIntervalSince1970
-        isProgrammaticEdit = true
-        for _ in 0..<deleteCount {
-            textDocumentProxy.deleteBackward()
-        }
-        textDocumentProxy.insertText(expanded)
-        isProgrammaticEdit = false
-        return true
+        let ok = applyVerifiedDiff(expected: expected, deleteCount: expected.count, replacement: expanded)
+        resetComposingState()
+        return ok
     }
 
     private func handleCharacterInput(_ key: String, isLetter: Bool) {
@@ -1452,11 +1517,12 @@ final class KeyboardViewController: UIInputViewController {
         canReEditOnBackspace = false
 
         if inputLang == .vietnamese && isLetter && !fieldPolicy.isLiteralField {
-            // Seed once from proxy ONLY when cursor was moved or Space was deleted after an existing word (e.g. "sư " -> ⌫ -> "r" = "sử")
+            // Seed once from proxy ONLY when cursor was moved or Space was deleted after an existing NFC word
             if composingWord.isEmpty && needsProxySeed {
                 let lower = key.lowercased()
-                if "sfrxjzwaeođd".contains(lower) {
-                    let existing = currentWordBeforeCursor()
+                if "sfrxjzwaeođd".contains(lower),
+                   let ctx = effectiveContextBeforeInput(),
+                   let existing = CompositionSync.trailingNfcWord(ctx) {
                     composingWord = existing
                     rawComposingKeys = existing
                 }
@@ -1466,9 +1532,7 @@ final class KeyboardViewController: UIInputViewController {
             if bypassTelexForWord {
                 composingWord.append(key)
                 rawComposingKeys.append(key)
-                isProgrammaticEdit = true
-                textDocumentProxy.insertText(key)
-                isProgrammaticEdit = false
+                mirrorInsert(key)
                 if isShifted && !isCapsLocked {
                     isShifted = false
                     updateShiftVisuals()
@@ -1486,22 +1550,22 @@ final class KeyboardViewController: UIInputViewController {
                 candidateWord = composingWord + key
             }
 
-            // Smart English-in-VI Auto-Restore (EVKey/UniKey style):
-            // If the word is structurally impossible in Vietnamese (e.g. facebook, google, safari, server, browser),
-            // automatically restore raw English letters and disable Telex for the rest of this word!
+            // Smart English-in-VI Auto-Restore (EVKey/UniKey style)
             if !VietnameseTelex.isValidVietnameseSyllablePrefix(candidateWord) {
                 bypassTelexForWord = true
                 if composingWord != rawComposingKeys,
                    let restoreDiff = VietnameseTelex.minimalDiffStrings(original: composingWord, updated: nextRaw) {
-                    composingWord = nextRaw
-                    rawComposingKeys = nextRaw
-                    applyDiff(deleteCount: restoreDiff.deleteCount, replacement: restoreDiff.replacement)
+                    let prevWord = composingWord
+                    if applyVerifiedDiff(expected: prevWord, deleteCount: restoreDiff.deleteCount, replacement: restoreDiff.replacement) {
+                        composingWord = nextRaw
+                        rawComposingKeys = nextRaw
+                    } else {
+                        mirrorInsert(key)
+                    }
                 } else {
                     composingWord = nextRaw
                     rawComposingKeys = nextRaw
-                    isProgrammaticEdit = true
-                    textDocumentProxy.insertText(key)
-                    isProgrammaticEdit = false
+                    mirrorInsert(key)
                 }
                 if isShifted && !isCapsLocked {
                     isShifted = false
@@ -1511,15 +1575,17 @@ final class KeyboardViewController: UIInputViewController {
             }
 
             if let res = telexResult {
-                composingWord = candidateWord
-                rawComposingKeys = nextRaw
-                applyDiff(deleteCount: res.deleteCount, replacement: res.replacement)
+                let prevWord = composingWord
+                if applyVerifiedDiff(expected: prevWord, deleteCount: res.deleteCount, replacement: res.replacement) {
+                    composingWord = candidateWord
+                    rawComposingKeys = nextRaw
+                } else {
+                    mirrorInsert(key)
+                }
             } else {
                 composingWord.append(key)
                 rawComposingKeys = nextRaw
-                isProgrammaticEdit = true
-                textDocumentProxy.insertText(key)
-                isProgrammaticEdit = false
+                mirrorInsert(key)
             }
 
             if isShifted && !isCapsLocked {
@@ -1539,9 +1605,7 @@ final class KeyboardViewController: UIInputViewController {
             resetComposingState()
         }
 
-        isProgrammaticEdit = true
-        textDocumentProxy.insertText(key)
-        isProgrammaticEdit = false
+        mirrorInsert(key)
 
         if isShifted && !isCapsLocked && isLetter {
             isShifted = false
@@ -1574,11 +1638,9 @@ final class KeyboardViewController: UIInputViewController {
         lastKeyInputTime = now
 
         if tryExpandComposingShortcut() {
-            isProgrammaticEdit = true
-            textDocumentProxy.insertText(" ")
-            isProgrammaticEdit = false
+            mirrorInsert(" ")
             lastSpaceTapTime = now
-            if inputLang == .english {
+            if inputLang == .english && !fieldPolicy.shouldDisableGrammarCheck {
                 scheduleOfflineCheck(delay: 0.08)
                 scheduleAiCheck()
             }
@@ -1600,20 +1662,18 @@ final class KeyboardViewController: UIInputViewController {
         needsProxySeed = false
 
         if !hadWord && SettingsStore.shared.doubleSpacePeriod && (now - lastSpaceTapTime < 0.32) {
-            let before = textDocumentProxy.documentContextBeforeInput ?? ""
+            let before = effectiveContextBeforeInput() ?? ""
             if before.hasSuffix(" "),
                let prevChar = before.dropLast().last,
                prevChar.isLetter || prevChar.isNumber {
-                isProgrammaticEdit = true
-                textDocumentProxy.deleteBackward()
-                textDocumentProxy.insertText(". ")
-                isProgrammaticEdit = false
+                mirrorDeleteBackward()
+                mirrorInsert(". ")
                 lastSpaceTapTime = 0
                 if !isCapsLocked && SettingsStore.shared.autoCapEnabled {
                     isShifted = true
                     updateShiftVisuals()
                 }
-                if inputLang == .english {
+                if inputLang == .english && !fieldPolicy.shouldDisableGrammarCheck {
                     scheduleOfflineCheck(delay: 0.08)
                     scheduleAiCheck()
                 }
@@ -1621,9 +1681,7 @@ final class KeyboardViewController: UIInputViewController {
             }
         }
 
-        isProgrammaticEdit = true
-        textDocumentProxy.insertText(" ")
-        isProgrammaticEdit = false
+        mirrorInsert(" ")
         lastSpaceTapTime = now
 
         if currentPage == .numbers || currentPage == .symbols {
@@ -1631,7 +1689,7 @@ final class KeyboardViewController: UIInputViewController {
             rebuildKeyRows()
         }
 
-        if inputLang == .english {
+        if inputLang == .english && !fieldPolicy.shouldDisableGrammarCheck {
             scheduleOfflineCheck(delay: 0.08)
             scheduleAiCheck()
         }
@@ -1643,10 +1701,8 @@ final class KeyboardViewController: UIInputViewController {
         _ = tryExpandComposingShortcut()
         resetComposingState()
         needsProxySeed = false
-        isProgrammaticEdit = true
-        textDocumentProxy.insertText("\n")
-        isProgrammaticEdit = false
-        if !isCapsLocked && SettingsStore.shared.autoCapEnabled {
+        mirrorInsert("\n")
+        if !isCapsLocked && SettingsStore.shared.autoCapEnabled && !fieldPolicy.isAddressOrSearchField && !fieldPolicy.isLiteralField {
             isShifted = true
             updateShiftVisuals()
         }
@@ -1671,6 +1727,17 @@ final class KeyboardViewController: UIInputViewController {
         triggerHaptic()
         lastKeyInputTime = Date().timeIntervalSince1970
         if !composingWord.isEmpty {
+            let prevWord = composingWord
+            if inputLang == .vietnamese && !bypassTelexForWord,
+               let bsDiff = VietnameseTelex.afterBackspace(word: prevWord) {
+                let keep = max(0, prevWord.count - bsDiff.deleteCount)
+                let updated = String(prevWord.prefix(keep)) + bsDiff.replacement
+                if applyVerifiedDiff(expected: prevWord, deleteCount: bsDiff.deleteCount, replacement: bsDiff.replacement) {
+                    composingWord = updated
+                    if !rawComposingKeys.isEmpty { rawComposingKeys.removeLast() }
+                    return
+                }
+            }
             composingWord.removeLast()
             if !rawComposingKeys.isEmpty {
                 rawComposingKeys.removeLast()
@@ -1678,26 +1745,28 @@ final class KeyboardViewController: UIInputViewController {
             if composingWord.isEmpty {
                 resetComposingState()
             }
-            isProgrammaticEdit = true
-            textDocumentProxy.deleteBackward()
-            isProgrammaticEdit = false
+            mirrorDeleteBackward()
             if composingWord.isEmpty {
                 updateAutoShift()
             }
             return
         }
-        isProgrammaticEdit = true
-        textDocumentProxy.deleteBackward()
-        isProgrammaticEdit = false
+        mirrorDeleteBackward()
 
         // VietTelex reEditWord: deleting the Space right after a committed word immediately
-        // restores it into RAM (0ms, zero stale proxy lag -> "sư " + ⌫ + "r" = "sử"!).
+        // restores it into RAM ONLY if effective context confirms the cursor is right after that word.
         if canReEditOnBackspace && !lastCommittedWord.isEmpty {
-            composingWord = lastCommittedWord
-            rawComposingKeys = lastCommittedRaw
-            bypassTelexForWord = lastCommittedBypass
-            canReEditOnBackspace = false
-            needsProxySeed = false
+            let ctx = effectiveContextBeforeInput()
+            if ctx == nil || ctx!.hasSuffix(lastCommittedWord) {
+                composingWord = lastCommittedWord
+                rawComposingKeys = lastCommittedRaw
+                bypassTelexForWord = lastCommittedBypass
+                canReEditOnBackspace = false
+                needsProxySeed = false
+            } else {
+                resetComposingState()
+                needsProxySeed = true
+            }
         } else {
             needsProxySeed = true
         }

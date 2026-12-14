@@ -98,26 +98,37 @@ enum TouchTarget {
         return -0.5 * (ux * ux + uy * uy) + logf(pr)
     }
 
-    /// Lightweight Telex-sequence prior for boundary disambiguation in Vietnamese mode.
-    /// Returns `nil` when there is no active Vietnamese composing word (keeps nearest key untouched).
+    /// Lightweight Telex + statistical frequency prior for boundary disambiguation.
+    /// Returns `nil` when there is no active composing word (keeps nearest key untouched).
     static func telexBoundaryPrior(composingWord: String, isVietnamese: Bool, bypassTelex: Bool) -> ((Character) -> Float?)? {
-        guard isVietnamese, !bypassTelex, !composingWord.isEmpty else { return nil }
+        guard !composingWord.isEmpty else { return nil }
+        if isVietnamese && !bypassTelex {
+            return { ch in
+                let k = String(ch).lowercased()
+                let res = VietnameseTelex.process(word: composingWord, key: k)
+                let candidate: String
+                if let r = res {
+                    let keep = max(0, composingWord.count - r.deleteCount)
+                    candidate = String(composingWord.prefix(keep)) + r.replacement
+                } else {
+                    candidate = composingWord + k
+                }
+                let freqBonus = WordLanguageModel.shared.boundaryContinuationBonus(candidate: candidate, isVietnamese: true)
+                guard VietnameseTelex.isValidVietnameseSyllablePrefix(candidate) else {
+                    // Still allow valid English continuation bonus if user is mid-English word in VI mode
+                    return freqBonus > 0 ? min(0.24, 0.08 + freqBonus) : 0.005
+                }
+                // Valid Telex mark/tone transform (e.g. `nhiêu`+`f` -> `nhiều`, `đươc`+`j` -> `được`)
+                // or valid syllable continuation (`ch`+`o`, `trươn`+`g`)
+                let base: Float = (res != nil) ? 0.38 : 0.28
+                return min(0.75, base + freqBonus)
+            }
+        }
+        // English or bypassed-Telex word: gentle statistical completion prior at key boundaries only
         return { ch in
-            let k = String(ch).lowercased()
-            let res = VietnameseTelex.process(word: composingWord, key: k)
-            let candidate: String
-            if let r = res {
-                let keep = max(0, composingWord.count - r.deleteCount)
-                candidate = String(composingWord.prefix(keep)) + r.replacement
-            } else {
-                candidate = composingWord + k
-            }
-            guard VietnameseTelex.isValidVietnameseSyllablePrefix(candidate) else {
-                return 0.005
-            }
-            // Valid Telex mark/tone transform (e.g. `nhiêu`+`f` -> `nhiều`, `đươc`+`j` -> `được`)
-            // or valid syllable continuation (`ch`+`o`, `trươn`+`g`)
-            return res != nil ? 0.38 : 0.28
+            let candidate = composingWord + String(ch).lowercased()
+            let bonus = WordLanguageModel.shared.boundaryContinuationBonus(candidate: candidate, isVietnamese: false)
+            return bonus > 0 ? min(0.55, 0.22 + bonus) : 0.14
         }
     }
 }

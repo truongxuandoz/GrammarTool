@@ -928,6 +928,14 @@ struct AiSettingsView: View {
                             .frame(maxWidth: .infinity)
                     }
                 }
+
+                Section("Thông tin") {
+                    NavigationLink {
+                        AcknowledgementsView()
+                    } label: {
+                        Label("Ghi nhận", systemImage: "doc.text")
+                    }
+                }
             }
             .scrollDismissesKeyboard(.interactively)
             .navigationTitle("Cài đặt")
@@ -965,6 +973,140 @@ struct AiSettingsView: View {
                     statusText = "Lỗi: \(error.localizedDescription)"
                     isTesting = false
                 }
+            }
+        }
+    }
+}
+
+// MARK: - Acknowledgements (Ghi nhận)
+
+private struct CreditEntry: Identifiable {
+    let id = UUID()
+    let title: String
+    let subtitle: String
+    let url: String
+}
+
+struct AcknowledgementsView: View {
+    private let sourceCredits: [CreditEntry] = [
+        CreditEntry(
+            title: "VietTelex",
+            subtitle: "ptrinh · MIT (Telex matrix, CompositionSync, TouchTarget)",
+            url: "https://github.com/ptrinh/VietTelex"
+        ),
+        CreditEntry(
+            title: "OpenKey",
+            subtitle: "Tuyen Mai · GPL-3.0 (tham chiếu bộ gõ Telex tiếng Việt)",
+            url: "https://github.com/tuyenvm/OpenKey"
+        ),
+        CreditEntry(
+            title: "Harper (harper-core)",
+            subtitle: "Automattic · Apache-2.0 (kiểm tra ngữ pháp tiếng Anh bản Desktop)",
+            url: "https://github.com/Automattic/harper"
+        ),
+    ]
+
+    private let lexiconCredits: [CreditEntry] = [
+        CreditEntry(
+            title: "FrequencyWords (OpenSubtitles 2018)",
+            subtitle: "Hermit Dave · CC BY-SA 4.0",
+            url: "https://github.com/hermitdave/FrequencyWords"
+        ),
+        CreditEntry(
+            title: "Emoji names and keywords (CLDR)",
+            subtitle: "Unicode, Inc. · Unicode License v3",
+            url: "https://github.com/unicode-org/cldr"
+        ),
+        CreditEntry(
+            title: "Emojibase",
+            subtitle: "Miles Johnson · MIT",
+            url: "https://github.com/milesj/emojibase"
+        ),
+        CreditEntry(
+            title: "Lists of common misspellings",
+            subtitle: "Wikipedia · CC BY-SA 4.0",
+            url: "https://en.wikipedia.org/wiki/Wikipedia:Lists_of_common_misspellings"
+        ),
+    ]
+
+    private let evaluationCredits: [CreditEntry] = [
+        CreditEntry(
+            title: "VietMix-style Code-Switching Suite",
+            subtitle: "Bộ kiểm thử gõ trộn Anh–Việt & khôi phục từ tự động",
+            url: "https://aclanthology.org"
+        ),
+        CreditEntry(
+            title: "ViLexNorm-style Social & Teencode Suite",
+            subtitle: "Nguyen et al., EACL 2024 (tham chiếu kiểm thử ngôn ngữ mạng xã hội)",
+            url: "https://aclanthology.org/2024.eacl-long.98/"
+        ),
+        CreditEntry(
+            title: "Lists of common misspellings (Test Fixture)",
+            subtitle: "Wikipedia · CC BY-SA 4.0",
+            url: "https://en.wikipedia.org/wiki/Wikipedia:Lists_of_common_misspellings/For_machines"
+        ),
+        CreditEntry(
+            title: "Mobile Touch-Target Calibration Suite",
+            subtitle: "Mô phỏng chạm biên QWERTY & bảo vệ vùng lõi phím",
+            url: "https://github.com/ptrinh/VietTelex"
+        ),
+    ]
+
+    var body: some View {
+        List {
+            Section("Mã nguồn") {
+                ForEach(sourceCredits) { item in
+                    CreditRow(entry: item)
+                }
+            }
+
+            Section {
+                ForEach(lexiconCredits) { item in
+                    CreditRow(entry: item)
+                }
+            } header: {
+                Text("Dữ liệu từ ngữ")
+            } footer: {
+                Text("GrammarTool tự nhận diện Anh/Việt và tìm kiếm emoji nhờ bảng thống kê tần suất từ ngữ cùng chỉ mục từ khóa đếm từ các nguồn mở này. Trong ứng dụng chỉ có số liệu thống kê, không chứa văn bản gốc.")
+            }
+
+            Section {
+                ForEach(evaluationCredits) { item in
+                    CreditRow(entry: item)
+                }
+            } header: {
+                Text("Dữ liệu kiểm thử")
+            } footer: {
+                Text("Chỉ dùng trong bộ kiểm thử CI để đo và cải thiện độ chính xác, không đóng gói vào ứng dụng.")
+            }
+        }
+        .listStyle(.insetGrouped)
+        .navigationTitle("Ghi nhận")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+private struct CreditRow: View {
+    let entry: CreditEntry
+
+    var body: some View {
+        if let destination = URL(string: entry.url) {
+            Link(destination: destination) {
+                HStack(alignment: .center, spacing: 12) {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(entry.title)
+                            .font(.body)
+                            .foregroundStyle(.primary)
+                        Text(entry.subtitle)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Image(systemName: "arrow.up.right")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.tertiary)
+                }
+                .padding(.vertical, 2)
             }
         }
     }

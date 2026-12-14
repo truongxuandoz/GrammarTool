@@ -1,6 +1,7 @@
 import UIKit
 
-/// Native iPhone-style Emoji picker with Recent emojis, 6 categories, horizontal grid, ABC & Backspace.
+/// Native iPhone-style Emoji picker powered by Unicode CLDR + Emojibase (1,600+ emojis),
+/// with Recent emojis, 7 categories, horizontal grid, bilingual search trigger, ABC & Backspace.
 final class EmojiPickerView: UIView, UICollectionViewDataSource, UICollectionViewDelegateFlowLayout {
     struct Category {
         let title: String
@@ -9,16 +10,19 @@ final class EmojiPickerView: UIView, UICollectionViewDataSource, UICollectionVie
     }
 
     var onSelectEmoji: ((String) -> Void)?
+    var onTapSearch: (() -> Void)?
     var onTapABC: (() -> Void)?
     var onTapBackspace: (() -> Void)?
     var onLongPressBackspace: ((UILongPressGestureRecognizer) -> Void)?
 
+    private let headerRow = UIStackView()
     private let categoryLabel = UILabel()
+    private let searchButton = UIButton(type: .system)
     private let collectionView: UICollectionView
     private let bottomBar = UIStackView()
     private var categoryButtons: [UIButton] = []
 
-    private var selectedCategoryIndex = 1 // Start on Smileys (or Recent if tapped)
+    private var selectedCategoryIndex = 1 // Start on Smileys
     private var categories: [Category] = []
 
     private let accentGreen = UIColor(red: 0.086, green: 0.639, blue: 0.290, alpha: 1.0)
@@ -26,6 +30,11 @@ final class EmojiPickerView: UIView, UICollectionViewDataSource, UICollectionVie
         t.userInterfaceStyle == .dark
             ? UIColor(red: 0.20, green: 0.20, blue: 0.21, alpha: 1.0)
             : UIColor(red: 0.68, green: 0.70, blue: 0.75, alpha: 1.0)
+    }
+    private let searchPillBg = UIColor { t in
+        t.userInterfaceStyle == .dark
+            ? UIColor(white: 1.0, alpha: 0.14)
+            : UIColor(white: 1.0, alpha: 0.85)
     }
 
     override init(frame: CGRect) {
@@ -55,52 +64,57 @@ final class EmojiPickerView: UIView, UICollectionViewDataSource, UICollectionVie
     }
 
     private func buildCategories() {
-        categories = [
-            Category(title: "GẦN ĐÂY", symbol: "clock", emojis: SettingsStore.shared.recentEmojis),
-            Category(title: "MẶT CƯỜI", symbol: "face.smiling", emojis: [
-                "😀","😃","😄","😁","😆","😅","🤣","😂","🙂","🙃","😉","😊","😇","🥰","😍","🤩",
-                "😘","😗","😚","😙","🥲","😋","😛","😜","🤪","😝","🤑","🤗","🤭","🤫","🤔","🫡",
-                "🤐","🤨","😐","😑","😶","😏","😒","🙄","😬","😮‍💨","🤥","😌","😔","😪","🤤","😴",
-                "😷","🤒","🤕","🤢","🤮","🤧","🥵","🥶","🥴","😵","🤯","🤠","🥳","🥸","😎","🤓",
-                "🧐","😕","🫤","😟","🙁","😮","😯","😲","😳","🥺","🥹","😦","😧","😨","😰","😥",
-                "😢","😭","😱","😖","😣","😞","😓","😩","😫","🥱","😤","😡","😠","🤬","😈","💀"
-            ]),
-            Category(title: "CỬ CHỈ & NGƯỜI", symbol: "hand.wave", emojis: [
-                "👋","🤚","🖐","✋","🖖","🫱","🫲","👌","🤌","🤏","✌️","🤞","🫰","🤟","🤘","🤙",
-                "👈","👉","👆","🖕","👇","☝️","🫵","👍","👎","✊","👊","🤛","🤜","👏","🙌","🫶",
-                "👐","🤲","🤝","🙏","✍️","💅","💪","👀","👁","👅","👄","🫦","🧠","🫀","👤","👥"
-            ]),
-            Category(title: "ĐỘNG VẬT & THIÊN NHIÊN", symbol: "pawprint", emojis: [
-                "🐶","🐱","🐭","🐹","🐰","🦊","🐻","🐼","🐻‍❄️","🐨","🐯","🦁","🐮","🐷","🐸","🐵",
-                "🙈","🙉","🙊","🐔","🐧","🐦","🐤","🦆","🦅","🦉","🦇","🐺","🐴","🦄","🐝","🦋",
-                "🌸","🌺","🌻","🌹","🌷","🌱","🌲","🌳","🌴","🌵","🍀","🍁","🍂","🍃","☀️","🌙",
-                "⭐","🌟","✨","⚡","🔥","💧","🌈","☁️","🌧","❄️"
-            ]),
-            Category(title: "ĐỒ ĂN & UỐNG", symbol: "fork.knife", emojis: [
-                "🍎","🍐","🍊","🍋","🍌","🍉","🍇","🍓","🫐","🍈","🍒","🍑","🥭","🍍","🥥","🥝",
-                "🍅","🥑","🥦","🌽","🥕","🧄","🧅","🥔","🍞","🥐","🥖","🥨","🧀","🥚","🍳","🥞",
-                "🍗","🍖","🌭","🍔","🍟","🍕","🥪","🌮","🌯","🥗","🍜","🍝","🍣","🍤","🍙","🍚",
-                "🍰","🎂","🧁","🍩","🍪","🍫","🍬","🍭","☕️","🍵","🧋","🥤","🍺","🍻","🥂","🍷"
-            ]),
-            Category(title: "HOẠT ĐỘNG & ĐỒ VẬT", symbol: "sportscourt", emojis: [
-                "⚽️","🏀","🏈","⚾️","🎾","🏐","🏉","🎱","🏓","🏸","🥊","🎮","🎲","🎯","🎳","🎸",
-                "🎹","🎤","🎧","🎬","🎨","🚗","🚕","🚌","🚓","🚑","🚒","🚲","🛵","✈️","🚀","🛸",
-                "📱","💻","⌨️","🖥","🖨","📷","💡","🔋","🔌","📚","📖","✏️","📝","📌","📎","🔒",
-                "🔑","🎁","🎈","🎉","🎊","🏆","🥇","💰","💳","💎","⏰","📅"
-            ]),
-            Category(title: "BIỂU TƯỢNG", symbol: "heart", emojis: [
-                "❤️","🧡","💛","💚","💙","💜","🖤","🤍","🤎","💔","❤️‍🔥","💕","💞","💓","💗","💖",
-                "💘","💝","💯","💢","💥","💫","💦","💨","💬","💭","💤","✅","☑️","✔️","❌","❎",
-                "➕","➖","➗","✖️","❓","❔","❕","❗️","‼️","⁉️","⚠️","🚫","♻️","🔔","🔕","🎵",
-                "🎶","➡️","⬅️","⬆️","⬇️","🔄","🔝","🆕","🆗","🆘","🔥","✨"
-            ])
+        let engine = EmojiSearchEngine.shared
+        let specs: [(title: String, symbol: String, catIdx: Int, fallback: [String])] = [
+            ("MẶT CƯỜI", "face.smiling", 0, ["😀","😃","😄","😁","😆","😅","🤣","😂","🙂","😉","😊","🥰","😍","🤩","😘","😋","🤔","😎","😢","😭","😡","🔥"]),
+            ("NGƯỜI & CỬ CHỈ", "hand.wave", 1, ["👋","👌","✌️","🤞","👍","👎","👏","🙌","🤝","🙏","💪","👀","🧠","❤️"]),
+            ("ĐỘNG VẬT & THIÊN NHIÊN", "pawprint", 2, ["🐶","🐱","🐭","🐹","🐰","🦊","🐻","🐼","🌸","🌹","🌻","🍀","☀️","🌙","⭐","🔥","💧","🌈","🌧️"]),
+            ("ĐỒ ĂN & UỐNG", "fork.knife", 3, ["🍎","🍌","🍓","🍞","🍔","🍟","🍕","🍜","🍣","🍰","🎂","☕️","🧋","🍺","🍻"]),
+            ("DU LỊCH & ĐỊA ĐIỂM", "car", 4, ["🚗","🚕","🚌","🛵","✈️","🚀","🏠","🏢","🏖️","🏔️","🗼","🌍"]),
+            ("HOẠT ĐỘNG & ĐỒ VẬT", "sportscourt", 5, ["⚽️","🏀","🎮","🎵","🎬","📱","💻","⌨️","📷","💡","📚","✏️","🎁","🎉","💰","⏰"]),
+            ("BIỂU TƯỢNG & CỜ", "heart", 6, ["❤️","🧡","💛","💚","💙","💜","💯","✅","❌","❓","❗️","⚠️","🔔","✨","🇻🇳","🇺🇸"])
         ]
+
+        var built: [Category] = [
+            Category(title: "GẦN ĐÂY", symbol: "clock", emojis: SettingsStore.shared.recentEmojis)
+        ]
+        for s in specs {
+            let loaded = engine.emojis(inCategory: s.catIdx)
+            built.append(Category(title: s.title, symbol: s.symbol, emojis: loaded.isEmpty ? s.fallback : loaded))
+        }
+        categories = built
     }
 
     private func setupUI() {
+        headerRow.axis = .horizontal
+        headerRow.alignment = .center
+        headerRow.spacing = 8
+        headerRow.translatesAutoresizingMaskIntoConstraints = false
+
         categoryLabel.font = UIFont.systemFont(ofSize: 11, weight: .semibold)
         categoryLabel.textColor = .secondaryLabel
-        categoryLabel.translatesAutoresizingMaskIntoConstraints = false
+        categoryLabel.setContentHuggingPriority(.defaultLow, for: .horizontal)
+
+        var searchCfg = UIButton.Configuration.filled()
+        searchCfg.title = "Tìm emoji"
+        searchCfg.image = UIImage(systemName: "magnifyingglass", withConfiguration: UIImage.SymbolConfiguration(pointSize: 10.5, weight: .semibold))
+        searchCfg.imagePadding = 4
+        searchCfg.cornerStyle = .capsule
+        searchCfg.contentInsets = NSDirectionalEdgeInsets(top: 3, leading: 8, bottom: 3, trailing: 9)
+        searchCfg.baseBackgroundColor = searchPillBg
+        searchCfg.baseForegroundColor = .secondaryLabel
+        searchCfg.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { incoming in
+            var out = incoming
+            out.font = UIFont.systemFont(ofSize: 11, weight: .medium)
+            return out
+        }
+        searchButton.configuration = searchCfg
+        searchButton.addAction(UIAction { [weak self] _ in
+            self?.onTapSearch?()
+        }, for: .touchUpInside)
+
+        headerRow.addArrangedSubview(categoryLabel)
+        headerRow.addArrangedSubview(searchButton)
 
         collectionView.backgroundColor = .clear
         collectionView.showsHorizontalScrollIndicator = false
@@ -122,7 +136,7 @@ final class EmojiPickerView: UIView, UICollectionViewDataSource, UICollectionVie
         abcBtn.backgroundColor = specialKeyBg
         abcBtn.layer.cornerRadius = 8
         abcBtn.translatesAutoresizingMaskIntoConstraints = false
-        abcBtn.widthAnchor.constraint(equalToConstant: 46).isActive = true
+        abcBtn.widthAnchor.constraint(equalToConstant: 44).isActive = true
         abcBtn.heightAnchor.constraint(equalToConstant: 36).isActive = true
         abcBtn.addAction(UIAction { [weak self] _ in
             self?.onTapABC?()
@@ -132,10 +146,10 @@ final class EmojiPickerView: UIView, UICollectionViewDataSource, UICollectionVie
         let catStack = UIStackView()
         catStack.axis = .horizontal
         catStack.distribution = .fillEqually
-        catStack.spacing = 2
+        catStack.spacing = 1
         for (idx, cat) in categories.enumerated() {
             let btn = UIButton(type: .system)
-            let cfg = UIImage.SymbolConfiguration(pointSize: 15, weight: .medium)
+            let cfg = UIImage.SymbolConfiguration(pointSize: 14, weight: .medium)
             btn.setImage(UIImage(systemName: cat.symbol, withConfiguration: cfg), for: .normal)
             btn.tintColor = .secondaryLabel
             btn.layer.cornerRadius = 8
@@ -155,7 +169,7 @@ final class EmojiPickerView: UIView, UICollectionViewDataSource, UICollectionVie
         delBtn.backgroundColor = specialKeyBg
         delBtn.layer.cornerRadius = 8
         delBtn.translatesAutoresizingMaskIntoConstraints = false
-        delBtn.widthAnchor.constraint(equalToConstant: 44).isActive = true
+        delBtn.widthAnchor.constraint(equalToConstant: 42).isActive = true
         delBtn.heightAnchor.constraint(equalToConstant: 36).isActive = true
         delBtn.addAction(UIAction { [weak self] _ in
             self?.onTapBackspace?()
@@ -165,17 +179,17 @@ final class EmojiPickerView: UIView, UICollectionViewDataSource, UICollectionVie
         delBtn.addGestureRecognizer(longPress)
         bottomBar.addArrangedSubview(delBtn)
 
-        addSubview(categoryLabel)
+        addSubview(headerRow)
         addSubview(collectionView)
         addSubview(bottomBar)
 
         NSLayoutConstraint.activate([
-            categoryLabel.topAnchor.constraint(equalTo: topAnchor, constant: 2),
-            categoryLabel.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 8),
-            categoryLabel.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -8),
-            categoryLabel.heightAnchor.constraint(equalToConstant: 16),
+            headerRow.topAnchor.constraint(equalTo: topAnchor, constant: 2),
+            headerRow.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 8),
+            headerRow.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -8),
+            headerRow.heightAnchor.constraint(equalToConstant: 24),
 
-            collectionView.topAnchor.constraint(equalTo: categoryLabel.bottomAnchor, constant: 2),
+            collectionView.topAnchor.constraint(equalTo: headerRow.bottomAnchor, constant: 2),
             collectionView.leadingAnchor.constraint(equalTo: leadingAnchor),
             collectionView.trailingAnchor.constraint(equalTo: trailingAnchor),
             collectionView.bottomAnchor.constraint(equalTo: bottomBar.topAnchor, constant: -4),
@@ -197,7 +211,7 @@ final class EmojiPickerView: UIView, UICollectionViewDataSource, UICollectionVie
         if index == 0 {
             categories[0] = Category(title: "GẦN ĐÂY", symbol: "clock", emojis: SettingsStore.shared.recentEmojis)
         }
-        categoryLabel.text = categories[index].title
+        categoryLabel.text = "\(categories[index].title) (\(categories[index].emojis.count))"
         for (i, btn) in categoryButtons.enumerated() {
             btn.tintColor = (i == index) ? accentGreen : .secondaryLabel
             btn.backgroundColor = (i == index) ? accentGreen.withAlphaComponent(0.14) : .clear
@@ -224,9 +238,9 @@ final class EmojiPickerView: UIView, UICollectionViewDataSource, UICollectionVie
 
     func collectionView(_ collectionView: UICollectionView, layout collectionViewLayout: UICollectionViewLayout, sizeForItemAt indexPath: IndexPath) -> CGSize {
         let rows: CGFloat = 4
-        let availH = max(120, collectionView.bounds.height - 4)
+        let availH = max(116, collectionView.bounds.height - 4)
         let side = floor((availH - (rows - 1) * 4) / rows)
-        return CGSize(width: max(34, side), height: max(32, side))
+        return CGSize(width: max(34, side), height: max(30, side))
     }
 
     func collectionView(_ collectionView: UICollectionView, didSelectItemAt indexPath: IndexPath) {

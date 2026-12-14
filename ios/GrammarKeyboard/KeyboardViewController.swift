@@ -73,6 +73,9 @@ final class KeyboardViewController: UIInputViewController {
             self.lastKeyInputTime = Date().timeIntervalSince1970
             self.mirrorInsert(emoji)
         }
+        picker.onTapSearch = { [weak self] in
+            self?.enterEmojiSearchMode()
+        }
         picker.onTapABC = { [weak self] in
             self?.triggerHaptic()
             self?.currentPage = .letters
@@ -229,6 +232,9 @@ final class KeyboardViewController: UIInputViewController {
 
     private var currentSuggestions: [GrammarSuggestion] = []
     private var lastAiCheckedText = ""
+    private var isEmojiSearchActive = false
+    private var emojiSearchQuery = ""
+    private var activeEmojiSuggestions: [String] = []
 
     // Native iOS 26 translucent adaptive colors (blends 100% seamlessly with system keyboard backdrop)
     private let letterKeyBg = UIColor { t in
@@ -266,6 +272,11 @@ final class KeyboardViewController: UIInputViewController {
         setupLayout()
         renderToolbarDefault(status: nil)
         rebuildKeyRows()
+        // Preload compact EN/VI word statistics & CLDR/Emojibase index off the main thread
+        DispatchQueue.global(qos: .userInitiated).async {
+            WordLanguageModel.shared.ensureLoaded()
+            EmojiSearchEngine.shared.ensureLoaded()
+        }
     }
 
     override func viewWillAppear(_ animated: Bool) {
@@ -273,6 +284,9 @@ final class KeyboardViewController: UIInputViewController {
         needsProxySeed = true
         hostMirror.invalidate()
         resetComposingState()
+        isEmojiSearchActive = false
+        emojiSearchQuery = ""
+        activeEmojiSuggestions = []
         fieldPolicy = FieldPolicy(proxy: textDocumentProxy)
         syncSettingsFromStore()
         if inputLang == .english && !fieldPolicy.shouldDisableGrammarCheck {
@@ -841,6 +855,176 @@ final class KeyboardViewController: UIInputViewController {
         toolbarStack.addArrangedSubview(makeToolbarPill(title: "×", symbol: nil, style: .subtle) { [weak self] in
             self?.renderToolbarDefault(status: nil)
         })
+    }
+
+    // MARK: - Bilingual Emoji Search & Live Toolbar Suggestions (CLDR + Emojibase)
+
+    private func enterEmojiSearchMode() {
+        triggerHaptic()
+        isEmojiSearchActive = true
+        emojiSearchQuery = ""
+        activeEmojiSuggestions = []
+        resetComposingState()
+        currentPage = .letters
+        rebuildKeyRows()
+        renderEmojiSearchToolbar()
+    }
+
+    private func exitEmojiSearchMode() {
+        guard isEmojiSearchActive else { return }
+        isEmojiSearchActive = false
+        emojiSearchQuery = ""
+        renderToolbarDefault(status: nil)
+    }
+
+    private func renderEmojiSearchToolbar() {
+        clearToolbar()
+
+        let queryText = emojiSearchQuery.isEmpty ? "Tìm emoji..." : emojiSearchQuery
+        let queryBtn = makeToolbarPill(title: queryText, symbol: "magnifyingglass", style: .subtle) { [weak self] in
+            self?.emojiSearchQuery = ""
+            self?.renderEmojiSearchToolbar()
+        }
+        toolbarStack.addArrangedSubview(queryBtn)
+
+        let matches: [String]
+        if emojiSearchQuery.isEmpty {
+            matches = Array(SettingsStore.shared.recentEmojis.prefix(5))
+        } else {
+            matches = EmojiSearchEngine.shared.search(query: emojiSearchQuery, limit: 5)
+        }
+
+        for emoji in matches {
+            var cfg = UIButton.Configuration.filled()
+            cfg.title = emoji
+            cfg.baseBackgroundColor = pillBg
+            cfg.cornerStyle = .capsule
+            cfg.contentInsets = NSDirectionalEdgeInsets(top: 2, leading: 7, bottom: 2, trailing: 7)
+            cfg.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { incoming in
+                var out = incoming
+                out.font = UIFont.systemFont(ofSize: 20)
+                return out
+            }
+            let btn = UIButton(configuration: cfg)
+            btn.addAction(UIAction { [weak self] _ in
+                guard let self else { return }
+                self.triggerHaptic()
+                SettingsStore.shared.recordRecentEmoji(emoji)
+                self.resetComposingState()
+                self.lastKeyInputTime = Date().timeIntervalSince1970
+                self.mirrorInsert(emoji)
+                self.exitEmojiSearchMode()
+            }, for: .touchUpInside)
+            toolbarStack.addArrangedSubview(btn)
+        }
+
+        toolbarStack.addArrangedSubview(makeToolbarPill(title: "×", symbol: nil, style: .subtle) { [weak self] in
+            self?.triggerHaptic()
+            self?.exitEmojiSearchMode()
+        })
+    }
+
+    private func updateLiveEmojiSuggestions() {
+        guard !isEmojiSearchActive,
+              currentSuggestions.isEmpty,
+              currentPage == .letters,
+              !fieldPolicy.isLiteralField else {
+            return
+        }
+
+        if composingWord.count < 2 {
+            if !activeEmojiSuggestions.isEmpty {
+                activeEmojiSuggestions = []
+                renderToolbarDefault(status: nil)
+            }
+            return
+        }
+
+        let prevWord = precedingWordBeforeComposing()
+        let matches = EmojiSearchEngine.shared.suggestForContext(
+            word: composingWord,
+            previousWord: prevWord,
+            limit: 3
+        )
+        if matches == activeEmojiSuggestions { return }
+        activeEmojiSuggestions = matches
+
+        if matches.isEmpty {
+            renderToolbarDefault(status: nil)
+        } else {
+            renderLiveEmojiToolbar(matches)
+        }
+    }
+
+    private func renderLiveEmojiToolbar(_ emojis: [String]) {
+        clearToolbar()
+
+        toolbarStack.addArrangedSubview(makeStatusBadge(count: currentSuggestions.count))
+
+        let langBtn = makeToolbarPill(title: inputLang.rawValue, symbol: nil, style: .subtle) { [weak self] in
+            self?.toggleInputLanguage()
+        }
+        toolbarLangButton = langBtn
+        toolbarStack.addArrangedSubview(langBtn)
+
+        for emoji in emojis {
+            var cfg = UIButton.Configuration.filled()
+            cfg.title = emoji
+            cfg.baseBackgroundColor = pillBg
+            cfg.cornerStyle = .capsule
+            cfg.contentInsets = NSDirectionalEdgeInsets(top: 2, leading: 7, bottom: 2, trailing: 7)
+            cfg.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { incoming in
+                var out = incoming
+                out.font = UIFont.systemFont(ofSize: 19)
+                return out
+            }
+            let btn = UIButton(configuration: cfg)
+            btn.addAction(UIAction { [weak self] _ in
+                guard let self else { return }
+                self.triggerHaptic()
+                SettingsStore.shared.recordRecentEmoji(emoji)
+                let suffix = self.composingWord.isEmpty ? emoji : " \(emoji)"
+                self.resetComposingState()
+                self.activeEmojiSuggestions = []
+                self.lastKeyInputTime = Date().timeIntervalSince1970
+                self.mirrorInsert(suffix)
+                self.renderToolbarDefault(status: nil)
+            }, for: .touchUpInside)
+            toolbarStack.addArrangedSubview(btn)
+        }
+
+        toolbarStack.addArrangedSubview(makeToolbarPill(title: "", symbol: "slider.horizontal.3", style: .subtle) { [weak self] in
+            guard let self else { return }
+            self.triggerHaptic()
+            self.composingWord = ""
+            self.activeEmojiSuggestions = []
+            self.currentPage = (self.currentPage == .quickSettings) ? .letters : .quickSettings
+            self.rebuildKeyRows()
+        })
+    }
+
+    private func precedingContextBeforeComposing() -> String {
+        let ctx = effectiveContextBeforeInput() ?? ""
+        if !composingWord.isEmpty && ctx.hasSuffix(composingWord) {
+            return String(ctx.dropLast(composingWord.count))
+        }
+        return ctx
+    }
+
+    private func precedingWordBeforeComposing() -> String? {
+        let before = precedingContextBeforeComposing()
+        let trimmed = before.trimmingCharacters(in: .whitespaces)
+        guard !trimmed.isEmpty else { return nil }
+        var chars: [Character] = []
+        for ch in trimmed.reversed() {
+            if ch.isLetter {
+                chars.append(ch)
+            } else {
+                break
+            }
+        }
+        guard !chars.isEmpty else { return nil }
+        return String(chars.reversed())
     }
 
     private enum PillStyle { case primary, subtle }
@@ -1496,7 +1680,51 @@ final class KeyboardViewController: UIInputViewController {
         return btn
     }
 
-    // MARK: - Input Handling (Zero-IPC Composing Buffer + Minimal-Diff Telex)
+    // MARK: - Input Handling (Zero-IPC Composing Buffer + Minimal-Diff Telex + Statistical EN/VI Restore)
+
+    /// Statistical EN/VI auto-restore on word completion (Space / punctuation / Return):
+    /// When typing in VI single-mode, words whose raw English form overwhelmingly outscores
+    /// the Telex-transformed syllable (given OpenSubtitles frequency stats + preceding context)
+    /// are seamlessly restored to English (`tét` -> `test`, `mỏe` -> `more`, `lèt` -> `left`,
+    /// `sẩi` -> `safari`, `is there` -> `there`, while preserving `tất cả`, `có thể`, `ăn tô phở`).
+    @discardableResult
+    private func tryStatisticalEnglishRestore() -> Bool {
+        guard inputLang == .vietnamese,
+              !fieldPolicy.isLiteralField,
+              !bypassTelexForWord,
+              !composingWord.isEmpty,
+              composingWord != rawComposingKeys else {
+            return false
+        }
+
+        let preceding = precedingContextBeforeComposing()
+        guard WordLanguageModel.shared.shouldRestoreEnglish(
+            raw: rawComposingKeys,
+            telex: composingWord,
+            precedingContext: preceding
+        ) else {
+            return false
+        }
+
+        guard let restoreDiff = VietnameseTelex.minimalDiffStrings(
+            original: composingWord,
+            updated: rawComposingKeys
+        ) else {
+            return false
+        }
+
+        let prevWord = composingWord
+        if applyVerifiedDiff(
+            expected: prevWord,
+            deleteCount: restoreDiff.deleteCount,
+            replacement: restoreDiff.replacement
+        ) {
+            composingWord = rawComposingKeys
+            bypassTelexForWord = true
+            return true
+        }
+        return false
+    }
 
     private func tryExpandComposingShortcut() -> Bool {
         guard !fieldPolicy.isLiteralField,
@@ -1515,6 +1743,27 @@ final class KeyboardViewController: UIInputViewController {
         triggerHaptic()
         lastKeyInputTime = Date().timeIntervalSince1970
         canReEditOnBackspace = false
+
+        if isEmojiSearchActive {
+            if isLetter && inputLang == .vietnamese {
+                let parts = emojiSearchQuery.split(separator: " ", omittingEmptySubsequences: false)
+                let tail = String(parts.last ?? "")
+                if let res = VietnameseTelex.process(word: tail, key: key) {
+                    let keep = max(0, emojiSearchQuery.count - res.deleteCount)
+                    emojiSearchQuery = String(emojiSearchQuery.prefix(keep)) + res.replacement
+                } else {
+                    emojiSearchQuery.append(key.lowercased())
+                }
+            } else {
+                emojiSearchQuery.append(key.lowercased())
+            }
+            if isShifted && !isCapsLocked && isLetter {
+                isShifted = false
+                updateShiftVisuals()
+            }
+            renderEmojiSearchToolbar()
+            return
+        }
 
         if inputLang == .vietnamese && isLetter && !fieldPolicy.isLiteralField {
             // Seed once from proxy ONLY when cursor was moved or Space was deleted after an existing NFC word
@@ -1537,6 +1786,7 @@ final class KeyboardViewController: UIInputViewController {
                     isShifted = false
                     updateShiftVisuals()
                 }
+                updateLiveEmojiSuggestions()
                 return
             }
 
@@ -1550,7 +1800,7 @@ final class KeyboardViewController: UIInputViewController {
                 candidateWord = composingWord + key
             }
 
-            // Smart English-in-VI Auto-Restore (EVKey/UniKey style)
+            // Smart English-in-VI Auto-Restore (structural syllable validation mid-word)
             if !VietnameseTelex.isValidVietnameseSyllablePrefix(candidateWord) {
                 bypassTelexForWord = true
                 if composingWord != rawComposingKeys,
@@ -1571,6 +1821,7 @@ final class KeyboardViewController: UIInputViewController {
                     isShifted = false
                     updateShiftVisuals()
                 }
+                updateLiveEmojiSuggestions()
                 return
             }
 
@@ -1592,6 +1843,7 @@ final class KeyboardViewController: UIInputViewController {
                 isShifted = false
                 updateShiftVisuals()
             }
+            updateLiveEmojiSuggestions()
             return
         }
 
@@ -1599,13 +1851,23 @@ final class KeyboardViewController: UIInputViewController {
             composingWord.append(key)
             rawComposingKeys.append(key)
         } else {
-            if ".,!?;:".contains(key) {
-                _ = tryExpandComposingShortcut()
+            if ".,!?;:)".contains(key) {
+                if !tryExpandComposingShortcut() {
+                    _ = tryStatisticalEnglishRestore()
+                }
             }
             resetComposingState()
+            if !activeEmojiSuggestions.isEmpty {
+                activeEmojiSuggestions = []
+                if currentSuggestions.isEmpty { renderToolbarDefault(status: nil) }
+            }
         }
 
         mirrorInsert(key)
+
+        if isLetter {
+            updateLiveEmojiSuggestions()
+        }
 
         if isShifted && !isCapsLocked && isLetter {
             isShifted = false
@@ -1637,6 +1899,21 @@ final class KeyboardViewController: UIInputViewController {
         let now = Date().timeIntervalSince1970
         lastKeyInputTime = now
 
+        if isEmojiSearchActive {
+            if !emojiSearchQuery.isEmpty && !emojiSearchQuery.hasSuffix(" ") {
+                emojiSearchQuery.append(" ")
+                renderEmojiSearchToolbar()
+            }
+            return
+        }
+
+        if !activeEmojiSuggestions.isEmpty {
+            activeEmojiSuggestions = []
+            if currentSuggestions.isEmpty {
+                renderToolbarDefault(status: nil)
+            }
+        }
+
         if tryExpandComposingShortcut() {
             mirrorInsert(" ")
             lastSpaceTapTime = now
@@ -1646,6 +1923,9 @@ final class KeyboardViewController: UIInputViewController {
             }
             return
         }
+
+        // Statistical EN/VI auto-restore on word completion (e.g. `tét` -> `test`, `mỏe` -> `more`, `is there` -> `there`)
+        _ = tryStatisticalEnglishRestore()
 
         let hadWord = !composingWord.isEmpty
         if hadWord {
@@ -1698,8 +1978,22 @@ final class KeyboardViewController: UIInputViewController {
     private func handleReturn() {
         triggerHaptic()
         lastKeyInputTime = Date().timeIntervalSince1970
-        _ = tryExpandComposingShortcut()
+        if isEmojiSearchActive {
+            if let top = EmojiSearchEngine.shared.search(query: emojiSearchQuery, limit: 1).first {
+                SettingsStore.shared.recordRecentEmoji(top)
+                mirrorInsert(top)
+            }
+            exitEmojiSearchMode()
+            return
+        }
+        if !tryExpandComposingShortcut() {
+            _ = tryStatisticalEnglishRestore()
+        }
         resetComposingState()
+        if !activeEmojiSuggestions.isEmpty {
+            activeEmojiSuggestions = []
+            if currentSuggestions.isEmpty { renderToolbarDefault(status: nil) }
+        }
         needsProxySeed = false
         mirrorInsert("\n")
         if !isCapsLocked && SettingsStore.shared.autoCapEnabled && !fieldPolicy.isAddressOrSearchField && !fieldPolicy.isLiteralField {
@@ -1726,6 +2020,15 @@ final class KeyboardViewController: UIInputViewController {
     private func handleBackspace() {
         triggerHaptic()
         lastKeyInputTime = Date().timeIntervalSince1970
+        if isEmojiSearchActive {
+            if !emojiSearchQuery.isEmpty {
+                emojiSearchQuery.removeLast()
+                renderEmojiSearchToolbar()
+            } else {
+                exitEmojiSearchMode()
+            }
+            return
+        }
         if !composingWord.isEmpty {
             let prevWord = composingWord
             if inputLang == .vietnamese && !bypassTelexForWord,
@@ -1735,6 +2038,7 @@ final class KeyboardViewController: UIInputViewController {
                 if applyVerifiedDiff(expected: prevWord, deleteCount: bsDiff.deleteCount, replacement: bsDiff.replacement) {
                     composingWord = updated
                     if !rawComposingKeys.isEmpty { rawComposingKeys.removeLast() }
+                    updateLiveEmojiSuggestions()
                     return
                 }
             }
@@ -1746,6 +2050,7 @@ final class KeyboardViewController: UIInputViewController {
                 resetComposingState()
             }
             mirrorDeleteBackward()
+            updateLiveEmojiSuggestions()
             if composingWord.isEmpty {
                 updateAutoShift()
             }

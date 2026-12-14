@@ -33,6 +33,28 @@ final class OfflineGrammarChecker {
         "whats": "what's",
     ]
 
+    /// High-frequency English misspellings (from Wikipedia Lists of Common Misspellings, CC BY-SA 4.0)
+    /// for instant <0.1ms offline correction before falling back to Apple's UITextChecker.
+    private let commonMisspellings: [String: String] = [
+        "teh": "the", "adn": "and", "taht": "that", "waht": "what", "thsi": "this",
+        "ahve": "have", "nto": "not", "wich": "which", "thier": "their", "becuase": "because",
+        "recieve": "receive", "seperate": "separate", "definately": "definitely",
+        "occured": "occurred", "accomodate": "accommodate", "untill": "until", "wierd": "weird",
+        "acheive": "achieve", "beleive": "believe", "calender": "calendar", "commitee": "committee",
+        "embarass": "embarrass", "enviroment": "environment", "goverment": "government",
+        "independant": "independent", "knowlege": "knowledge", "neccessary": "necessary",
+        "occurence": "occurrence", "persistant": "persistent", "priviledge": "privilege",
+        "recomend": "recommend", "refered": "referred", "sucessful": "successful",
+        "tommorow": "tomorrow", "truely": "truly", "writen": "written", "writting": "writing",
+        "freind": "friend", "happend": "happened", "immediatly": "immediately",
+        "intresting": "interesting", "langauge": "language", "managment": "management",
+        "mispell": "misspell", "noticable": "noticeable", "peopel": "people",
+        "posible": "possible", "probaly": "probably", "realy": "really", "rember": "remember",
+        "responce": "response", "scedule": "schedule", "sentance": "sentence",
+        "similiar": "similar", "speach": "speech", "strenght": "strength", "suprise": "surprise",
+        "therefor": "therefore", "togehter": "together", "unfortunatly": "unfortunately",
+    ]
+
     private let phraseRules: [(pattern: String, replacement: String, kind: String, message: String)] = [
         ("this are", "this is", "Agreement", "Use 'is' with singular 'this'."),
         ("that are", "that is", "Agreement", "Use 'is' with singular 'that'."),
@@ -101,6 +123,16 @@ final class OfflineGrammarChecker {
                     suggestion: matchLeadingCase(fixed, like: word),
                     kind: "Spelling",
                     message: "Missing apostrophe in contraction."
+                ))
+                continue
+            }
+            if let fixed = commonMisspellings[wLower],
+               !results.contains(where: { $0.original.lowercased() == wLower }) {
+                results.append(GrammarSuggestion(
+                    original: word,
+                    suggestion: matchLeadingCase(fixed, like: word),
+                    kind: "Spelling",
+                    message: "Common misspelling: did you mean '\(fixed)'?"
                 ))
                 continue
             }

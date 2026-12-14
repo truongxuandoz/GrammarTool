@@ -156,31 +156,26 @@ final class KeyboardViewController: UIInputViewController {
     private var currentSuggestions: [GrammarSuggestion] = []
     private var lastAiCheckedText = ""
 
-    // Native iOS 26 adaptive colors (Dark & Light)
-    private let kbBackground = UIColor { t in
-        t.userInterfaceStyle == .dark
-            ? UIColor(red: 0.11, green: 0.11, blue: 0.12, alpha: 1.0)
-            : UIColor(red: 0.83, green: 0.85, blue: 0.88, alpha: 1.0)
-    }
+    // Native iOS 26 translucent adaptive colors (blends 100% seamlessly with system keyboard backdrop)
     private let letterKeyBg = UIColor { t in
         t.userInterfaceStyle == .dark
-            ? UIColor(red: 0.28, green: 0.28, blue: 0.29, alpha: 1.0)
+            ? UIColor(white: 1.0, alpha: 0.25)
             : UIColor.white
     }
     private let letterKeyPressedBg = UIColor { t in
         t.userInterfaceStyle == .dark
-            ? UIColor(red: 0.42, green: 0.42, blue: 0.44, alpha: 1.0)
-            : UIColor(red: 0.90, green: 0.91, blue: 0.93, alpha: 1.0)
+            ? UIColor(white: 1.0, alpha: 0.44)
+            : UIColor(white: 0.87, alpha: 1.0)
     }
     private let specialKeyBg = UIColor { t in
         t.userInterfaceStyle == .dark
-            ? UIColor(red: 0.20, green: 0.20, blue: 0.21, alpha: 1.0)
-            : UIColor(red: 0.68, green: 0.70, blue: 0.75, alpha: 1.0)
+            ? UIColor(white: 1.0, alpha: 0.13)
+            : UIColor(red: 0.67, green: 0.70, blue: 0.75, alpha: 0.75)
     }
     private let pillBg = UIColor { t in
         t.userInterfaceStyle == .dark
-            ? UIColor(red: 0.17, green: 0.17, blue: 0.19, alpha: 1.0)
-            : UIColor(red: 0.96, green: 0.96, blue: 0.97, alpha: 1.0)
+            ? UIColor(white: 1.0, alpha: 0.12)
+            : UIColor(white: 1.0, alpha: 0.85)
     }
     private let accentGreen = UIColor(red: 0.086, green: 0.639, blue: 0.290, alpha: 1.0)
     private let alertRed = UIColor(red: 0.863, green: 0.149, blue: 0.149, alpha: 1.0)
@@ -306,7 +301,8 @@ final class KeyboardViewController: UIInputViewController {
     }
 
     private func setupLayout() {
-        view.backgroundColor = kbBackground
+        // Clear background lets Apple's native iOS 26 translucent keyboard surface show through seamlessly
+        view.backgroundColor = .clear
 
         rootStack.axis = .vertical
         rootStack.spacing = isLandscapePhone ? 5 : 8
@@ -315,8 +311,8 @@ final class KeyboardViewController: UIInputViewController {
 
         NSLayoutConstraint.activate([
             rootStack.topAnchor.constraint(equalTo: view.topAnchor, constant: 4),
-            rootStack.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor, constant: 4),
-            rootStack.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -4),
+            rootStack.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor, constant: 3),
+            rootStack.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -3),
             rootStack.bottomAnchor.constraint(equalTo: view.bottomAnchor, constant: -4)
         ])
 
@@ -360,7 +356,7 @@ final class KeyboardViewController: UIInputViewController {
         rootStack.addArrangedSubview(touchSurface)
 
         let hc = view.heightAnchor.constraint(equalToConstant: totalKeyboardHeight())
-        hc.priority = .defaultHigh
+        hc.priority = UILayoutPriority(900)
         hc.isActive = true
         keyboardHeightConstraint = hc
         keysStack.spacing = rowSpacingForSize()
@@ -1010,24 +1006,24 @@ final class KeyboardViewController: UIInputViewController {
         let isPad = traitCollection.userInterfaceIdiom == .pad
         if isLandscapePhone {
             switch SettingsStore.shared.keyboardSize {
-            case "compact": return 29
-            case "large": return 37
-            default: return 33
+            case "compact": return 30
+            case "large": return 38
+            default: return 34
             }
         }
         switch SettingsStore.shared.keyboardSize {
-        case "compact": return isPad ? 46 : 38
-        case "large": return isPad ? 60 : 51
-        default: return isPad ? 52 : 44
+        case "compact": return isPad ? 48 : 42
+        case "large": return isPad ? 62 : 53
+        default: return isPad ? 54 : 47
         }
     }
 
     private func rowSpacingForSize() -> CGFloat {
         if isLandscapePhone { return 5 }
         switch SettingsStore.shared.keyboardSize {
-        case "compact": return 8
-        case "large": return 11
-        default: return 10
+        case "compact": return 9
+        case "large": return 12
+        default: return 11
         }
     }
 
@@ -1073,7 +1069,7 @@ final class KeyboardViewController: UIInputViewController {
 
         let isPad = traitCollection.userInterfaceIdiom == .pad
         let keyHeight = keyHeightForDevice()
-        let hGap: CGFloat = isPad ? 7 : 6
+        let hGap: CGFloat = isPad ? 7 : 5.5
 
         if currentPage == .emoji || currentPage == .quickSettings || currentPage == .suggestions {
             touchSurface.isKeySurfaceActive = false

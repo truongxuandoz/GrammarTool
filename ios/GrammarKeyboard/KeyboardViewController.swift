@@ -138,7 +138,9 @@ final class KeyboardViewController: UIInputViewController {
     private var isTrackpadActive = false
     private var trackpadLastX: CGFloat = 0
     private var keyboardHeightConstraint: NSLayoutConstraint?
+    private var toolbarHeightConstraint: NSLayoutConstraint?
     private var appliedKeyboardSize = ""
+    private var lastWasLandscape = false
     private var appliedDefaultLang = ""
     private var composingWord = ""
     private var needsProxySeed = true
@@ -277,25 +279,53 @@ final class KeyboardViewController: UIInputViewController {
         }
     }
 
+    override func viewWillTransition(to size: CGSize, with coordinator: UIViewControllerTransitionCoordinator) {
+        super.viewWillTransition(to: size, with: coordinator)
+        coordinator.animate(alongsideTransition: { [weak self] _ in
+            guard let self else { return }
+            self.applyKeyboardHeight(animated: false)
+            self.view.layoutIfNeeded()
+        }, completion: { [weak self] _ in
+            guard let self else { return }
+            let nowLand = self.isLandscapePhone
+            if nowLand != self.lastWasLandscape {
+                self.lastWasLandscape = nowLand
+                self.rebuildKeyRows()
+            }
+        })
+    }
+
+    override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
+        super.traitCollectionDidChange(previousTraitCollection)
+        let nowLand = isLandscapePhone
+        if nowLand != lastWasLandscape {
+            lastWasLandscape = nowLand
+            applyKeyboardHeight(animated: false)
+            rebuildKeyRows()
+        }
+    }
+
     private func setupLayout() {
         view.backgroundColor = kbBackground
 
         rootStack.axis = .vertical
-        rootStack.spacing = 8
+        rootStack.spacing = isLandscapePhone ? 5 : 8
         rootStack.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(rootStack)
 
         NSLayoutConstraint.activate([
-            rootStack.topAnchor.constraint(equalTo: view.topAnchor, constant: 6),
-            rootStack.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 4),
-            rootStack.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -4),
-            rootStack.bottomAnchor.constraint(equalTo: view.bottomAnchor, constant: -6)
+            rootStack.topAnchor.constraint(equalTo: view.topAnchor, constant: 4),
+            rootStack.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor, constant: 4),
+            rootStack.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -4),
+            rootStack.bottomAnchor.constraint(equalTo: view.bottomAnchor, constant: -4)
         ])
 
         // Plain UIView toolbar (no UIScrollView -> zero iOS 26 Liquid Glass blur)
         toolbarContainer.backgroundColor = .clear
         toolbarContainer.translatesAutoresizingMaskIntoConstraints = false
-        toolbarContainer.heightAnchor.constraint(equalToConstant: 36).isActive = true
+        let th = toolbarContainer.heightAnchor.constraint(equalToConstant: isLandscapePhone ? 30 : 36)
+        th.isActive = true
+        toolbarHeightConstraint = th
 
         toolbarStack.axis = .horizontal
         toolbarStack.spacing = 6
@@ -970,8 +1000,21 @@ final class KeyboardViewController: UIInputViewController {
 
     // MARK: - Native iOS 26 Keyboard Layout (Zero-Rebuild Shift)
 
+    private var isLandscapePhone: Bool {
+        guard traitCollection.userInterfaceIdiom != .pad else { return false }
+        if traitCollection.verticalSizeClass == .compact { return true }
+        return view.bounds.width > 500
+    }
+
     private func keyHeightForDevice() -> CGFloat {
         let isPad = traitCollection.userInterfaceIdiom == .pad
+        if isLandscapePhone {
+            switch SettingsStore.shared.keyboardSize {
+            case "compact": return 29
+            case "large": return 37
+            default: return 33
+            }
+        }
         switch SettingsStore.shared.keyboardSize {
         case "compact": return isPad ? 46 : 38
         case "large": return isPad ? 60 : 51
@@ -980,6 +1023,7 @@ final class KeyboardViewController: UIInputViewController {
     }
 
     private func rowSpacingForSize() -> CGFloat {
+        if isLandscapePhone { return 5 }
         switch SettingsStore.shared.keyboardSize {
         case "compact": return 8
         case "large": return 11
@@ -990,11 +1034,17 @@ final class KeyboardViewController: UIInputViewController {
     private func totalKeyboardHeight() -> CGFloat {
         let keyH = keyHeightForDevice()
         let gap = rowSpacingForSize()
-        // top(6) + toolbar(36) + rootSpacing(8) + 4 rows + 3 gaps + bottom(6)
-        return 6 + 36 + 8 + (keyH * 4 + gap * 3) + 6
+        let barH: CGFloat = isLandscapePhone ? 30 : 36
+        let rootGap: CGFloat = isLandscapePhone ? 5 : 8
+        // top(4) + toolbar + rootGap + 4 rows + 3 gaps + bottom(4)
+        return 4 + barH + rootGap + (keyH * 4 + gap * 3) + 4
     }
 
     private func applyKeyboardHeight(animated: Bool) {
+        let land = isLandscapePhone
+        lastWasLandscape = land
+        rootStack.spacing = land ? 5 : 8
+        toolbarHeightConstraint?.constant = land ? 30 : 36
         keysStack.spacing = rowSpacingForSize()
         keyboardHeightConstraint?.constant = totalKeyboardHeight()
         if animated {
@@ -1212,7 +1262,7 @@ final class KeyboardViewController: UIInputViewController {
         let btn = UIButton(type: .custom)
         btn.isUserInteractionEnabled = false
         btn.setTitle(base, for: .normal)
-        btn.titleLabel?.font = UIFont.systemFont(ofSize: 22, weight: .regular)
+        btn.titleLabel?.font = UIFont.systemFont(ofSize: isLandscapePhone ? 19 : 22, weight: .regular)
         btn.setTitleColor(.label, for: .normal)
         btn.backgroundColor = letterKeyBg
         btn.layer.cornerRadius = 8.5

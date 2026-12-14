@@ -141,7 +141,6 @@ final class KeyboardViewController: UIInputViewController {
     private var appliedKeyboardSize = ""
     private var appliedDefaultLang = ""
     private var composingWord = ""
-    private var isMarkingWord = false
     private var needsProxySeed = true
     private var lastKeyInputTime: TimeInterval = 0
 
@@ -202,25 +201,10 @@ final class KeyboardViewController: UIInputViewController {
         super.viewWillAppear(animated)
         needsProxySeed = true
         composingWord = ""
-        isMarkingWord = false
         syncSettingsFromStore()
         if inputLang == .english {
             scheduleOfflineCheck(delay: 0.15)
             scheduleAiCheck()
-        }
-    }
-
-    override func viewDidLayoutSubviews() {
-        super.viewDidLayoutSubviews()
-        // Precompute shadowPath so CoreAnimation never renders offscreen shadows per key tap (120fps)
-        for item in letterButtons {
-            let b = item.button
-            if b.bounds.width > 0 && b.bounds.height > 0 {
-                b.layer.shadowPath = UIBezierPath(roundedRect: b.bounds, cornerRadius: 8.5).cgPath
-            }
-        }
-        if let s = spaceButton, s.bounds.width > 0 && s.bounds.height > 0 {
-            s.layer.shadowPath = UIBezierPath(roundedRect: s.bounds, cornerRadius: 8.5).cgPath
         }
     }
 
@@ -256,7 +240,6 @@ final class KeyboardViewController: UIInputViewController {
 
     override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
-        commitMarkedTextIfNeeded()
         touchSurface.cancelAllTouches()
         keyPopup.dismiss()
         stopBackspaceRepeat()
@@ -268,11 +251,9 @@ final class KeyboardViewController: UIInputViewController {
     override func textDidChange(_ textInput: UITextInput?) {
         super.textDidChange(textInput)
         if isProgrammaticEdit { return }
-        // Ignore async echoes of our own recent keystrokes to keep Vietnamese Telex 0ms smooth
         let now = Date().timeIntervalSince1970
         if now - lastKeyInputTime < 0.25 { return }
         composingWord = ""
-        isMarkingWord = false
         needsProxySeed = true
         updateAutoShift()
         if inputLang == .english {
@@ -285,7 +266,6 @@ final class KeyboardViewController: UIInputViewController {
         super.selectionDidChange(textInput)
         let now = Date().timeIntervalSince1970
         if now - lastKeyInputTime >= 0.25 {
-            commitMarkedTextIfNeeded()
             composingWord = ""
             needsProxySeed = true
         }
@@ -350,7 +330,7 @@ final class KeyboardViewController: UIInputViewController {
         rootStack.addArrangedSubview(touchSurface)
 
         let hc = view.heightAnchor.constraint(equalToConstant: totalKeyboardHeight())
-        hc.priority = UILayoutPriority(999)
+        hc.priority = .defaultHigh
         hc.isActive = true
         keyboardHeightConstraint = hc
         keysStack.spacing = rowSpacingForSize()
@@ -371,19 +351,16 @@ final class KeyboardViewController: UIInputViewController {
                 self.handleShiftTap()
             case .modeSwitch:
                 self.triggerHaptic()
-                self.commitMarkedTextIfNeeded()
                 self.composingWord = ""
                 self.currentPage = (self.currentPage == .letters) ? .numbers : .letters
                 self.rebuildKeyRows()
             case .symbolsSwitch:
                 self.triggerHaptic()
-                self.commitMarkedTextIfNeeded()
                 self.composingWord = ""
                 self.currentPage = (self.currentPage == .numbers) ? .symbols : .numbers
                 self.rebuildKeyRows()
             case .emoji:
                 self.triggerHaptic()
-                self.commitMarkedTextIfNeeded()
                 self.composingWord = ""
                 self.currentPage = .emoji
                 self.rebuildKeyRows()
@@ -428,7 +405,6 @@ final class KeyboardViewController: UIInputViewController {
 
         touchSurface.onTrackpadBegin = { [weak self] startInSurface in
             guard let self else { return }
-            self.commitMarkedTextIfNeeded()
             self.isTrackpadActive = true
             self.composingWord = ""
             self.needsProxySeed = true
@@ -473,7 +449,6 @@ final class KeyboardViewController: UIInputViewController {
 
         touchSurface.onBackspaceRepeatTick = { [weak self] in
             guard let self else { return }
-            self.commitMarkedTextIfNeeded()
             self.composingWord = ""
             self.needsProxySeed = true
             self.lastKeyInputTime = Date().timeIntervalSince1970
@@ -541,7 +516,6 @@ final class KeyboardViewController: UIInputViewController {
 
     private func handleStatusBadgeTap() {
         triggerHaptic()
-        commitMarkedTextIfNeeded()
         composingWord = ""
         if currentPage == .suggestions {
             currentPage = .letters
@@ -584,7 +558,6 @@ final class KeyboardViewController: UIInputViewController {
         toolbarStack.addArrangedSubview(makeToolbarPill(title: "", symbol: "slider.horizontal.3", style: .subtle) { [weak self] in
             guard let self else { return }
             self.triggerHaptic()
-            self.commitMarkedTextIfNeeded()
             self.composingWord = ""
             self.currentPage = (self.currentPage == .quickSettings) ? .letters : .quickSettings
             self.rebuildKeyRows()
@@ -601,7 +574,6 @@ final class KeyboardViewController: UIInputViewController {
     }
 
     private func toggleInputLanguage() {
-        commitMarkedTextIfNeeded()
         inputLang = (inputLang == .english) ? .vietnamese : .english
         composingWord = ""
         SettingsStore.shared.defaultInputLang = inputLang.rawValue
@@ -1244,10 +1216,6 @@ final class KeyboardViewController: UIInputViewController {
         btn.setTitleColor(.label, for: .normal)
         btn.backgroundColor = letterKeyBg
         btn.layer.cornerRadius = 8.5
-        btn.layer.shadowColor = UIColor.black.cgColor
-        btn.layer.shadowOpacity = 0.22
-        btn.layer.shadowOffset = CGSize(width: 0, height: 1)
-        btn.layer.shadowRadius = 0.4
 
         builtKeyTargets.append(KeyboardTouchSurfaceView.KeyTarget(
             view: btn,
@@ -1264,20 +1232,14 @@ final class KeyboardViewController: UIInputViewController {
         lastKeyInputTime = Date().timeIntervalSince1970
         needsProxySeed = false
         let isLetter = text.first?.isLetter == true
-        if inputLang == .vietnamese && isLetter {
+        if isLetter {
             composingWord.append(text)
-            applyMarkedWord(composingWord)
         } else {
-            commitMarkedTextIfNeeded()
-            if isLetter {
-                composingWord.append(text)
-            } else {
-                composingWord = ""
-            }
-            isProgrammaticEdit = true
-            textDocumentProxy.insertText(text)
-            isProgrammaticEdit = false
+            composingWord = ""
         }
+        isProgrammaticEdit = true
+        textDocumentProxy.insertText(text)
+        isProgrammaticEdit = false
         if isShifted && !isCapsLocked && isLetter {
             isShifted = false
             updateShiftVisuals()
@@ -1296,10 +1258,6 @@ final class KeyboardViewController: UIInputViewController {
         btn.setTitleColor(.secondaryLabel, for: .normal)
         btn.backgroundColor = letterKeyBg
         btn.layer.cornerRadius = 8.5
-        btn.layer.shadowColor = UIColor.black.cgColor
-        btn.layer.shadowOpacity = 0.22
-        btn.layer.shadowOffset = CGSize(width: 0, height: 1)
-        btn.layer.shadowRadius = 0.4
 
         builtKeyTargets.append(KeyboardTouchSurfaceView.KeyTarget(
             view: btn,
@@ -1349,45 +1307,16 @@ final class KeyboardViewController: UIInputViewController {
         return btn
     }
 
-    // MARK: - Input Handling (Atomic setMarkedText IME + Zero-IPC Composing Buffer)
-
-    private func commitMarkedTextIfNeeded() {
-        if isMarkingWord {
-            isProgrammaticEdit = true
-            textDocumentProxy.unmarkText()
-            isProgrammaticEdit = false
-            isMarkingWord = false
-        }
-    }
-
-    private func applyMarkedWord(_ word: String) {
-        isProgrammaticEdit = true
-        if word.isEmpty {
-            textDocumentProxy.setMarkedText("", selectedRange: NSRange(location: 0, length: 0))
-            textDocumentProxy.unmarkText()
-            isMarkingWord = false
-        } else {
-            let utf16Len = (word as NSString).length
-            textDocumentProxy.setMarkedText(word, selectedRange: NSRange(location: utf16Len, length: 0))
-            isMarkingWord = true
-        }
-        isProgrammaticEdit = false
-    }
+    // MARK: - Input Handling (Zero-IPC Composing Buffer + Minimal-Diff Telex)
 
     private func tryExpandComposingShortcut() -> Bool {
         guard !composingWord.isEmpty,
               let expanded = SettingsStore.shared.expandShortcut(composingWord) else {
             return false
         }
-        lastKeyInputTime = Date().timeIntervalSince1970
-        if isMarkingWord {
-            applyMarkedWord(expanded)
-            commitMarkedTextIfNeeded()
-            composingWord = ""
-            return true
-        }
         let deleteCount = composingWord.count
         composingWord = ""
+        lastKeyInputTime = Date().timeIntervalSince1970
         isProgrammaticEdit = true
         for _ in 0..<deleteCount {
             textDocumentProxy.deleteBackward()
@@ -1402,30 +1331,15 @@ final class KeyboardViewController: UIInputViewController {
         lastKeyInputTime = Date().timeIntervalSince1970
 
         if inputLang == .vietnamese && isLetter {
-            // Retrospective edit ONLY when cursor was externally moved after an already-committed word
-            if !isMarkingWord && composingWord.isEmpty && needsProxySeed {
+            // Seed once from proxy ONLY when cursor was externally moved after an existing word
+            if composingWord.isEmpty && needsProxySeed {
                 let lower = key.lowercased()
                 if "sfrxjwaeođd".contains(lower) {
-                    let prevWord = currentWordBeforeCursor()
-                    if !prevWord.isEmpty, let result = VietnameseTelex.process(word: prevWord, key: key) {
-                        needsProxySeed = false
-                        isProgrammaticEdit = true
-                        for _ in 0..<result.deleteCount {
-                            textDocumentProxy.deleteBackward()
-                        }
-                        textDocumentProxy.insertText(result.replacement)
-                        isProgrammaticEdit = false
-                        if isShifted && !isCapsLocked {
-                            isShifted = false
-                            updateShiftVisuals()
-                        }
-                        return
-                    }
+                    composingWord = currentWordBeforeCursor()
                 }
             }
             needsProxySeed = false
 
-            // Atomic Apple IME path: 1 single setMarkedText IPC call, ZERO deleteBackward()!
             if let result = VietnameseTelex.process(word: composingWord, key: key) {
                 if result.deleteCount <= composingWord.count {
                     composingWord.removeLast(result.deleteCount)
@@ -1433,11 +1347,25 @@ final class KeyboardViewController: UIInputViewController {
                     composingWord = ""
                 }
                 composingWord.append(result.replacement)
-            } else {
-                composingWord.append(key)
+
+                isProgrammaticEdit = true
+                for _ in 0..<result.deleteCount {
+                    textDocumentProxy.deleteBackward()
+                }
+                textDocumentProxy.insertText(result.replacement)
+                isProgrammaticEdit = false
+
+                if isShifted && !isCapsLocked {
+                    isShifted = false
+                    updateShiftVisuals()
+                }
+                return
             }
 
-            applyMarkedWord(composingWord)
+            composingWord.append(key)
+            isProgrammaticEdit = true
+            textDocumentProxy.insertText(key)
+            isProgrammaticEdit = false
 
             if isShifted && !isCapsLocked {
                 isShifted = false
@@ -1450,14 +1378,9 @@ final class KeyboardViewController: UIInputViewController {
             composingWord.append(key)
         } else {
             if ".,!?;:".contains(key) {
-                if !tryExpandComposingShortcut() {
-                    commitMarkedTextIfNeeded()
-                    composingWord = ""
-                }
-            } else {
-                commitMarkedTextIfNeeded()
-                composingWord = ""
+                _ = tryExpandComposingShortcut()
             }
+            composingWord = ""
         }
 
         isProgrammaticEdit = true
@@ -1507,7 +1430,6 @@ final class KeyboardViewController: UIInputViewController {
         }
 
         let hadWord = !composingWord.isEmpty
-        commitMarkedTextIfNeeded()
         composingWord = ""
         needsProxySeed = false
 
@@ -1552,9 +1474,7 @@ final class KeyboardViewController: UIInputViewController {
     private func handleReturn() {
         triggerHaptic()
         lastKeyInputTime = Date().timeIntervalSince1970
-        if !tryExpandComposingShortcut() {
-            commitMarkedTextIfNeeded()
-        }
+        _ = tryExpandComposingShortcut()
         composingWord = ""
         needsProxySeed = false
         isProgrammaticEdit = true
@@ -1584,19 +1504,14 @@ final class KeyboardViewController: UIInputViewController {
     private func handleBackspace() {
         triggerHaptic()
         lastKeyInputTime = Date().timeIntervalSince1970
-        if isMarkingWord && !composingWord.isEmpty {
-            composingWord.removeLast()
-            applyMarkedWord(composingWord)
-            if composingWord.isEmpty {
-                updateAutoShift()
-            }
-            return
-        }
         if !composingWord.isEmpty {
             composingWord.removeLast()
             isProgrammaticEdit = true
             textDocumentProxy.deleteBackward()
             isProgrammaticEdit = false
+            if composingWord.isEmpty {
+                updateAutoShift()
+            }
             return
         }
         isProgrammaticEdit = true

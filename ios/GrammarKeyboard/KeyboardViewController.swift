@@ -147,11 +147,40 @@ final class KeyboardViewController: UIInputViewController {
     private var bypassTelexForWord = false
     private var needsProxySeed = true
     private var lastKeyInputTime: TimeInterval = 0
+    private var fieldPolicy: FieldPolicy = .standard
 
     private func resetComposingState() {
         composingWord = ""
         rawComposingKeys = ""
         bypassTelexForWord = false
+    }
+
+    /// VietTelex CompositionSync helper: Unicode-safe (NFC/NFD) check whether host text still ends with `composingWord`.
+    private func hostContextMatchesComposing() -> Bool {
+        guard !composingWord.isEmpty else { return false }
+        guard let before = textDocumentProxy.documentContextBeforeInput else { return false }
+        return before.hasSuffix(composingWord)
+    }
+
+    /// Fail-safe before `deleteBackward × N` (prevents Safari WebView over-deletion when host drifted).
+    private func safeDeleteAndInsert(expectedSuffix: String, deleteCount: Int, replacement: String) {
+        if deleteCount >= 2,
+           let before = textDocumentProxy.documentContextBeforeInput,
+           !before.isEmpty,
+           !before.hasSuffix(expectedSuffix) {
+            // Host text drifted (e.g., Safari WKWebView moved cursor or dropped an edit):
+            // avoid over-deleting user text; re-sync to host's actual word.
+            let actual = currentWordBeforeCursor()
+            composingWord = actual
+            rawComposingKeys = actual
+            return
+        }
+        isProgrammaticEdit = true
+        for _ in 0..<deleteCount {
+            textDocumentProxy.deleteBackward()
+        }
+        textDocumentProxy.insertText(replacement)
+        isProgrammaticEdit = false
     }
 
     private var offlineDebounceItem: DispatchWorkItem?
@@ -205,9 +234,10 @@ final class KeyboardViewController: UIInputViewController {
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
         needsProxySeed = true
-        composingWord = ""
+        resetComposingState()
+        fieldPolicy = FieldPolicy(proxy: textDocumentProxy)
         syncSettingsFromStore()
-        if inputLang == .english {
+        if inputLang == .english && !fieldPolicy.shouldDisableGrammarCheck {
             scheduleOfflineCheck(delay: 0.15)
             scheduleAiCheck()
         }
@@ -256,14 +286,16 @@ final class KeyboardViewController: UIInputViewController {
     override func textDidChange(_ textInput: UITextInput?) {
         super.textDidChange(textInput)
         if isProgrammaticEdit { return }
-        // Safari WKWebView echoes textDidChange asynchronously (up to ~400ms); never wipe composingWord mid-word!
+        fieldPolicy = FieldPolicy(proxy: textDocumentProxy)
+        // VietTelex CompositionSync: Safari WKWebView echoes textDidChange asynchronously;
+        // never wipe composingWord if host text still ends with it (Unicode NFC/NFD-safe).
         let now = Date().timeIntervalSince1970
         if now - lastKeyInputTime < 0.45 { return }
-        if !composingWord.isEmpty && currentWordBeforeCursor() == composingWord { return }
+        if hostContextMatchesComposing() { return }
         resetComposingState()
         needsProxySeed = true
         updateAutoShift()
-        if inputLang == .english {
+        if inputLang == .english && !fieldPolicy.shouldDisableGrammarCheck {
             scheduleOfflineCheck()
             scheduleAiCheck()
         }
@@ -273,7 +305,7 @@ final class KeyboardViewController: UIInputViewController {
         super.selectionDidChange(textInput)
         let now = Date().timeIntervalSince1970
         if now - lastKeyInputTime >= 0.45 {
-            if !composingWord.isEmpty && currentWordBeforeCursor() == composingWord { return }
+            if hostContextMatchesComposing() { return }
             resetComposingState()
             needsProxySeed = true
         }
@@ -1109,7 +1141,10 @@ final class KeyboardViewController: UIInputViewController {
         switch currentPage {
         case .letters:
             addUniformRow(["q", "w", "e", "r", "t", "y", "u", "i", "o", "p"], height: keyHeight, spacing: hGap, trackLetters: true)
-            addIndentedRow(["a", "s", "d", "f", "g", "h", "j", "k", "l"], indent: isPad ? 28 : 18, height: keyHeight, spacing: hGap)
+            let availW = max(320, view.bounds.width - 6)
+            let pitch = (availW - 9 * hGap) / 10.0 + hGap
+            let row2Indent = round(pitch * 0.5)
+            addIndentedRow(["a", "s", "d", "f", "g", "h", "j", "k", "l"], indent: row2Indent, height: keyHeight, spacing: hGap)
             addThirdRow(keys: ["z", "x", "c", "v", "b", "n", "m"], page: .letters, height: keyHeight, spacing: hGap)
             updateShiftVisuals()
         case .numbers:
@@ -1367,7 +1402,8 @@ final class KeyboardViewController: UIInputViewController {
     // MARK: - Input Handling (Zero-IPC Composing Buffer + Minimal-Diff Telex)
 
     private func tryExpandComposingShortcut() -> Bool {
-        guard !composingWord.isEmpty,
+        guard !fieldPolicy.isLiteralField,
+              !composingWord.isEmpty,
               let expanded = SettingsStore.shared.expandShortcut(composingWord) else {
             return false
         }
@@ -1387,7 +1423,7 @@ final class KeyboardViewController: UIInputViewController {
         triggerHaptic()
         lastKeyInputTime = Date().timeIntervalSince1970
 
-        if inputLang == .vietnamese && isLetter {
+        if inputLang == .vietnamese && isLetter && !fieldPolicy.isLiteralField {
             // Seed once from proxy ONLY when cursor was externally moved after an existing word
             if composingWord.isEmpty && needsProxySeed {
                 let lower = key.lowercased()
@@ -1429,19 +1465,17 @@ final class KeyboardViewController: UIInputViewController {
                 bypassTelexForWord = true
                 if composingWord != rawComposingKeys,
                    let restoreDiff = VietnameseTelex.minimalDiffStrings(original: composingWord, updated: nextRaw) {
-                    isProgrammaticEdit = true
-                    for _ in 0..<restoreDiff.deleteCount {
-                        textDocumentProxy.deleteBackward()
-                    }
-                    textDocumentProxy.insertText(restoreDiff.replacement)
-                    isProgrammaticEdit = false
+                    let prevWord = composingWord
+                    composingWord = nextRaw
+                    rawComposingKeys = nextRaw
+                    safeDeleteAndInsert(expectedSuffix: prevWord, deleteCount: restoreDiff.deleteCount, replacement: restoreDiff.replacement)
                 } else {
+                    composingWord = nextRaw
+                    rawComposingKeys = nextRaw
                     isProgrammaticEdit = true
                     textDocumentProxy.insertText(key)
                     isProgrammaticEdit = false
                 }
-                composingWord = nextRaw
-                rawComposingKeys = nextRaw
                 if isShifted && !isCapsLocked {
                     isShifted = false
                     updateShiftVisuals()
@@ -1450,14 +1484,10 @@ final class KeyboardViewController: UIInputViewController {
             }
 
             if let res = telexResult {
+                let prevWord = composingWord
                 composingWord = candidateWord
                 rawComposingKeys = nextRaw
-                isProgrammaticEdit = true
-                for _ in 0..<res.deleteCount {
-                    textDocumentProxy.deleteBackward()
-                }
-                textDocumentProxy.insertText(res.replacement)
-                isProgrammaticEdit = false
+                safeDeleteAndInsert(expectedSuffix: prevWord, deleteCount: res.deleteCount, replacement: res.replacement)
             } else {
                 composingWord.append(key)
                 rawComposingKeys = nextRaw
@@ -1655,7 +1685,18 @@ final class KeyboardViewController: UIInputViewController {
     }
 
     private func updateAutoShift() {
-        guard SettingsStore.shared.autoCapEnabled, !isCapsLocked, currentPage == .letters, composingWord.isEmpty else { return }
+        guard SettingsStore.shared.autoCapEnabled,
+              !fieldPolicy.isLiteralField,
+              !fieldPolicy.isAddressOrSearchField,
+              !isCapsLocked,
+              currentPage == .letters,
+              composingWord.isEmpty else {
+            if (fieldPolicy.isLiteralField || fieldPolicy.isAddressOrSearchField) && isShifted && !isCapsLocked {
+                isShifted = false
+                updateShiftVisuals()
+            }
+            return
+        }
         let before = textDocumentProxy.documentContextBeforeInput ?? ""
         let trimmed = before.trimmingCharacters(in: .whitespaces)
         let shouldShift = trimmed.isEmpty

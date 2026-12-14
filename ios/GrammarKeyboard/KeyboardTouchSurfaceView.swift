@@ -28,6 +28,7 @@ final class KeyboardTouchSurfaceView: UIView {
     private final class ActiveTouch {
         var target: KeyTarget
         let startPoint: CGPoint
+        let startTime: TimeInterval
         var committed = false
         var isPopupActive = false
         var isTrackpadActive = false
@@ -38,6 +39,7 @@ final class KeyboardTouchSurfaceView: UIView {
         init(target: KeyTarget, startPoint: CGPoint) {
             self.target = target
             self.startPoint = startPoint
+            self.startTime = ProcessInfo.processInfo.systemUptime
         }
 
         func cancelTimers() {
@@ -146,17 +148,17 @@ final class KeyboardTouchSurfaceView: UIView {
             let loc = touch.location(in: self)
             guard let target = targetKey(at: loc) else { continue }
 
-            // Native iOS Key Rollover: commit any earlier uncommitted letter/space touch immediately
-            // so fast two-thumb typing never drops or swaps letters!
-            for (_, existing) in activeTouches {
-                if !existing.committed && !existing.isPopupActive && !existing.isTrackpadActive && !existing.isBackspaceRepeating {
-                    if isRolloverCommittable(existing.target.kind) {
-                        existing.cancelTimers()
-                        existing.committed = true
-                        existing.target.view.backgroundColor = existing.target.normalBg
-                        onCommitKey?(existing.target)
-                    }
-                }
+            // Native iOS Key Rollover (chronological order, inspired by VietTelex KeyCommitQueue):
+            // Commit any earlier uncommitted letter/space touch immediately so fast two-thumb typing
+            // ("anh␣em") never drops or swaps keystrokes!
+            let earlier = activeTouches.values
+                .filter { !$0.committed && !$0.isPopupActive && !$0.isTrackpadActive && !$0.isBackspaceRepeating && isRolloverCommittable($0.target.kind) }
+                .sorted { $0.startTime < $1.startTime }
+            for existing in earlier {
+                existing.cancelTimers()
+                existing.committed = true
+                existing.target.view.backgroundColor = existing.target.normalBg
+                onCommitKey?(existing.target)
             }
 
             let state = ActiveTouch(target: target, startPoint: loc)
@@ -228,9 +230,21 @@ final class KeyboardTouchSurfaceView: UIView {
             guard let state = activeTouches.removeValue(forKey: id) else { continue }
             state.cancelTimers()
             state.target.view.backgroundColor = state.target.normalBg
-            if state.isPopupActive { onPopupCancel?() }
-            if state.isTrackpadActive { onTrackpadEnd?() }
-            if state.isBackspaceRepeating { onBackspaceRepeatEnd?() }
+            if state.isPopupActive {
+                onPopupCancel?()
+            } else if state.isTrackpadActive {
+                onTrackpadEnd?()
+            } else if state.isBackspaceRepeating {
+                onBackspaceRepeatEnd?()
+            } else if !state.committed {
+                // VietTelex KeyCommitQueue insight: touches near the Home Indicator bottom edge
+                // are often cancelled by iOS system gestures; commit short tap so Space/123/Return isn't swallowed.
+                let elapsed = ProcessInfo.processInfo.systemUptime - state.startTime
+                if elapsed < 0.30 {
+                    state.committed = true
+                    onCommitKey?(state.target)
+                }
+            }
         }
     }
 
